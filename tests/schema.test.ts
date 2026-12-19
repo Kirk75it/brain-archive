@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -62,6 +62,19 @@ test("migrate è idempotente", () => {
   migrate(db);
   migrate(db);
   assert.equal(schemaVersion(db), SCHEMA_VERSION);
+});
+
+test("openBrain crea la directory padre mancante (primo avvio su path nuovo)", () => {
+  const root = mkdtempSync(join(tmpdir(), "brain-mkdir-"));
+  try {
+    const path = join(root, "nested", "deep", "brain.db");
+    const db = openBrain(path); // DatabaseSync da solo fallirebbe: ERR_SQLITE_ERROR
+    assert.ok(existsSync(path), "il file DB è stato creato");
+    assert.equal(schemaVersion(db), SCHEMA_VERSION);
+    db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("allocateId è monotono e per prefisso, senza riutilizzi", () => {

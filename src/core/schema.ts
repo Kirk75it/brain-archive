@@ -17,6 +17,8 @@
  * per i seed di retrieval. I tag (`project`, `repo`, `domain`, `tags`) sono filtri,
  * non confini: nessuna partizione fisica per progetto/dominio.
  */
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export type BrainDb = DatabaseSync;
@@ -438,6 +440,12 @@ export function migrate(db: BrainDb): number {
  * reale (WAL attivo sui file).
  */
 export function openBrain(path: string = ":memory:"): BrainDb {
+  // `DatabaseSync` non crea le directory: se il padre manca fallisce con
+  // ERR_SQLITE_ERROR "unable to open database file" (es. `~/.brain/brain.db`
+  // al primo avvio del plugin o della CLI). Lo creiamo qui.
+  if (path !== ":memory:") {
+    mkdirSync(dirname(path), { recursive: true });
+  }
   const db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys = ON");
   if (path !== ":memory:") {
