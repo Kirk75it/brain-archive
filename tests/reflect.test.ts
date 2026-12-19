@@ -86,11 +86,11 @@ test("reflect: happy path — memorie, archi, alias, run ok", async () => {
     [k!.id],
   );
 
-  // run chiuso ok con stats
+  // run chiuso ok con stats (il batch singolo è tracciato nel run)
   const run = getRun(db, result.runId)!;
   assert.equal(run.outcome, "ok");
   assert.equal(run.provider, "fake");
-  assert.deepEqual(run.stats, result.stats);
+  assert.deepEqual(run.stats, { ...result.stats, batch: 1, batches: 1, acquisitions: 0 });
   assert.equal(listRuns(db).length, 1);
 });
 

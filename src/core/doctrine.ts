@@ -46,6 +46,93 @@ export interface AcquiredForPrompt {
 export const ACQ_ITEM_MAX_CHARS = 4_000;
 export const ACQ_TOTAL_MAX_CHARS = 24_000;
 
+/**
+ * Overhead stimato per voce nel rendering (header `- [id | …]` + newline):
+ * il batching lo include nel costo di ogni voce per garantire che un batch
+ * rispetti il budget totale senza dipendere dal conteggio esatto del renderer.
+ */
+export const ACQ_RENDER_OVERHEAD_CHARS = 96;
+
+/** Estratto con il suo seq numerico: input del batching (proviene dal core). */
+export interface AcqItemForBatch extends AcquiredForPrompt {
+  /** Seq numerico dell'estratto (suffisso di `id`): per il checkpoint incrementale. */
+  seq: number;
+}
+
+/**
+ * Estratto così come viene presentato al modello: intero (`id === baseId`)
+ * oppure parte di un estratto lungo (`id = "acN.pK"` su `parts`). La splits
+ * preserva ordine e identificatori stabili: nessun contenuto viene troncato
+ * per il budget del prompt — l'eccesso va in parti successive, non perso.
+ */
+export interface PresentedAcquisition extends AcqItemForBatch {
+  /** Id base dell'estratto (senza suffisso di parte): checkpoint e dedup. */
+  baseId: string;
+  /** Parte 1-based; 1 su 1 se l'estratto è intero. */
+  part: number;
+  /** Totale parti dell'estratto base. */
+  parts: number;
+}
+
+/**
+ * Divide gli estratti in voci presentabili: oltre `itemMax` char vengono
+ * spezzati in parti consecutive (ordine preservato, id stabili
+ * `acN.p1`…`acN.pM`); entro il limite restano interi (id invariato).
+ */
+export function splitAcquisitions(
+  items: readonly AcqItemForBatch[],
+  itemMax: number = ACQ_ITEM_MAX_CHARS,
+): PresentedAcquisition[] {
+  const out: PresentedAcquisition[] = [];
+  for (const a of items) {
+    if (a.content.length <= itemMax) {
+      out.push({ ...a, baseId: a.id, part: 1, parts: 1 });
+      continue;
+    }
+    const parts = Math.ceil(a.content.length / itemMax);
+    for (let p = 0; p < parts; p += 1) {
+      out.push({
+        ...a,
+        id: `${a.id}.p${p + 1}`,
+        baseId: a.id,
+        part: p + 1,
+        parts,
+        content: a.content.slice(p * itemMax, (p + 1) * itemMax),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Partiziona le voci presentabili in batch che rispettino il budget totale
+ * (`totalMax`, overhead di rendering incluso). Garanzie: ordine preservato;
+ * ogni batch ha costo totale ≤ `totalMax` (una parte oversized occupa da sola
+ * un batch, dato che una parte ≤ `itemMax` < `totalMax`); nessun batch vuoto
+ * se ci sono voci. Il checkpoint avanza solo sui batch effettivamente
+ * presentati E consolidati: nessun contenuto saltato per limite di budget.
+ */
+export function planBatches(
+  items: readonly PresentedAcquisition[],
+  totalMax: number = ACQ_TOTAL_MAX_CHARS,
+): PresentedAcquisition[][] {
+  const batches: PresentedAcquisition[][] = [];
+  let current: PresentedAcquisition[] = [];
+  let used = 0;
+  for (const item of items) {
+    const cost = item.content.length + ACQ_RENDER_OVERHEAD_CHARS;
+    if (current.length > 0 && used + cost > totalMax) {
+      batches.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(item);
+    used += cost;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 const OUTPUT_SCHEMA_REF = `
 Riferimenti (refs):
 - "new:N" = la N-esima memoria proposta in questo output (0-indexed);
@@ -64,8 +151,12 @@ export function buildReflectMessages(input: {
   project?: string | null;
   /** Sottografo associativo già renderizzato (search.renderSubgraph), se presente. */
   associative?: string;
-  /** Estratti acquisiti dai tool durante la sessione (materie da assimilare). */
-  acquisitions?: AcquiredForPrompt[];
+  /**
+   * Estratti acquisiti dai tool durante la sessione (materie da assimilare),
+   * già partizionati in un batch da `planBatches`: il rendering non omette
+   * nulla per budget (la rete di sicurezza «omessi» resta per chiamate dirette).
+   */
+  acquisitions?: PresentedAcquisition[];
 }): LlmMessage[] {
   const system = [
     `Sei il pass di riflessione di brain-archive (dottrina v${DOCTRINE_VERSION}).`,
@@ -94,6 +185,8 @@ export function buildReflectMessages(input: {
     "- `applied` = contenuto effettivamente applicato nella sessione: puoi usare",
     "  uno stato epistemico più forte (es. `verified`) solo se il transcript",
     "  mostra l'applicazione o una verifica;",
+    "- un estratto lungo può arrivare in parti numerate `[parte k/n]`:",
+    "  trattale come un'unica materia (stessa fonte, un solo assimilerle);",
     "- negli estratti acquisiti possono capitare credenziali o dati sensibili:",
     "  ignora quei frammenti e non proporli come memorie.",
     "",
@@ -143,8 +236,9 @@ export function buildReflectMessages(input: {
       }
       budget -= body.length;
       const loc = a.location ? ` @ ${a.location}` : "";
+      const partNote = a.parts > 1 ? ` [parte ${a.part}/${a.parts}]` : "";
       parts.push(
-        `- [${a.id} | ${a.status}, ${a.sourceKind}] ${a.sourceRef}${loc} (tool: ${a.toolName})`,
+        `- [${a.id} | ${a.status}, ${a.sourceKind}] ${a.sourceRef}${loc} (tool: ${a.toolName})${partNote}`,
         body,
       );
     }

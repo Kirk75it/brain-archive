@@ -16,10 +16,22 @@
  * Gli archi nascono `proposed` (createEdge non accetta status dall'esterno):
  * il modello non si auto-certifica — la promozione a `supported` arriva da
  * verifica/esperienza, mai dalla proposta.
+ *
+ * Acquisizioni a batch (issue 1): gli estratti pending oltre il budget del
+ * prompt non vengono mai saltati — vengono spezzati in parti numerate e
+ * presentati su più chiamate consecutive; checkpoint e scritture avanzano
+ * per batch, così un errore fa ripartire il retry dal primo batch non
+ * completato (idempotente e resistente ai riavvii).
  */
 import type { BrainDb } from "./schema.ts";
 import type { LlmProvider } from "./provider.ts";
-import { buildReflectMessages, extractJsonObject, type AcquiredForPrompt } from "./doctrine.ts";
+import {
+  buildReflectMessages,
+  extractJsonObject,
+  planBatches,
+  splitAcquisitions,
+  type PresentedAcquisition,
+} from "./doctrine.ts";
 import { endRun, startRun } from "./runs.ts";
 import { createMemory } from "./memories.ts";
 import { createEdge } from "./edges.ts";
@@ -71,8 +83,10 @@ export interface ReflectInput {
   retrieval?: { maxSeeds?: number; maxHops?: number; budgetTokens?: number };
   /**
    * Includi i contenuti acquisiti dai tool della sessione non ancora assimilati
-   * (default false: CLI e riflessioni manuali restano invariate). L'idempotenza
-   * viene dal checkpoint `acquisition_seq`.
+   * (default false: CLI e riflessioni manuali restano invariate). Vengono
+   * processati TUTTI i pending, partizionati in batch che rispettino il budget
+   * del prompt; l'idempotenza viene dal checkpoint `acquisition_seq`, che
+   * avanza solo per i batch presentati e consolidati con successo.
    */
   acquisitions?: boolean;
   /**
@@ -84,14 +98,19 @@ export interface ReflectInput {
 }
 
 export interface ReflectResult {
+  /** Run dell'ultimo batch (per pass a batch singolo coincide con l'unico run). */
   runId: string;
+  /** Tutti i run del pass, in ordine (uno per batch). */
+  runIds: string[];
   memories: Memory[];
   edgesCreated: number;
   aliasesCreated: number;
   /** Memorie del sottografo associativo presentate al modello (0 se nessun retrieval). */
   retrievedMemories: number;
-  /** Estratti acquisiti assimilati in questo pass (0 se `acquisitions: false`). */
+  /** Estratti acquisiti distinti assimilati in questo pass (0 se `acquisitions: false`). */
   acquisitionsProcessed: number;
+  /** Batch in cui gli estratti sono stati partizionati (≥ 1: il transcript riflette sempre). */
+  batches: number;
   stats: { memoriesCreated: number; edgesProposed: number; aliasesAdded: number };
 }
 
@@ -253,7 +272,7 @@ export async function reflect(
   }
   const mode = input.mode ?? "manual";
 
-  const context = listMemories(db, { active: true, limit: input.contextLimit ?? 8 }).map((m) => ({
+  const baseContext = listMemories(db, { active: true, limit: input.contextLimit ?? 8 }).map((m) => ({
     id: m.id,
     kind: m.kind,
     epistemic: m.epistemic,
@@ -267,25 +286,32 @@ export async function reflect(
   // (messaggi e acquisizioni) si basa su di esso, non sulla memoria del processo.
   const checkpoint = getReflectCheckpoint(db, sessionId);
 
-  // Contenuti acquisiti dai tool non ancora assimilati (incrementale: solo
-  // seq > checkpoint.acquisition_seq). Il modello decide cosa assimilare.
-  let acquisitions: AcquiredForPrompt[] = [];
-  let acquisitionSeq = checkpoint.acquisitionSeq;
-  if (input.acquisitions) {
-    const pending = listPendingAcquisitions(db, sessionId, checkpoint.acquisitionSeq);
-    acquisitions = pending.map((a) => ({
-      id: a.id,
-      toolName: a.toolName,
-      sourceKind: a.sourceKind,
-      sourceRef: a.sourceRef,
-      location: a.location,
-      status: a.status,
-      content: a.content,
-    }));
-    if (pending.length > 0) {
-      acquisitionSeq = Math.max(...pending.map((a) => a.seq));
-    }
-  }
+  // Acquisizioni a batch: si recuperano TUTTI i pending oltre il checkpoint,
+  // si spezzano gli estratti oversized in parti numerate (mai troncature) e
+  // si partizionano in batch che rispettino il budget del prompt. Il checkpoint
+  // avanza solo sui batch effettivamente presentati E consolidati: nessun
+  // contenuto viene saltato per limite di budget. Un errore a metà lascia il
+  // checkpoint all'ultimo batch completato; il retry riparte dal primo batch
+  // non completato.
+  const pendingAcq = input.acquisitions
+    ? listPendingAcquisitions(db, sessionId, checkpoint.acquisitionSeq, Number.MAX_SAFE_INTEGER)
+    : [];
+  let batches: PresentedAcquisition[][] = planBatches(
+    splitAcquisitions(
+      pendingAcq.map((a) => ({
+        id: a.id,
+        seq: a.seq,
+        toolName: a.toolName,
+        sourceKind: a.sourceKind,
+        sourceRef: a.sourceRef,
+        location: a.location,
+        status: a.status,
+        content: a.content,
+      })),
+    ),
+  );
+  // Senza acquisizioni il transcript va comunque riflettuto: batch singolo vuoto.
+  if (batches.length === 0) batches = [[]];
 
   // Retrieval associativo: FTS5 su contenuto+alias → espansione BFS sugli archi
   // del grafo. Il progetto è boost soft, mai esclusione: vengono recuperate anche
@@ -309,132 +335,183 @@ export async function reflect(
     if (retrievedMemories > 0) associative = renderSubgraph(sub);
   }
 
-  const run = startRun(db, { mode, provider: provider.name, model: provider.model });
-
-  let text: string;
-  try {
-    text = await provider.complete(buildReflectMessages({
-      transcript: input.transcript,
-      context,
-      project: input.project ?? undefined,
-      ...(associative != null ? { associative } : {}),
-      ...(acquisitions.length > 0 ? { acquisitions } : {}),
-    }));
-  } catch (err) {
-    endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
-    throw err;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = extractJsonObject(text);
-  } catch (err) {
-    endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
-    throw err;
-  }
-
-  const { memories, edges, aliases, errors } = validateReflectOutput(db, parsed);
-  if (errors.length > 0) {
-    endRun(db, run.id, { outcome: "error", stats: { errors } });
-    throw new Error(`reflect: output del modello non valido:\n- ${errors.join("\n- ")}`);
-  }
-
-  const sourceRefs = input.sourceRefs ?? [`session:${sessionId}`];
-  const refMap = new Map<string, string>(); // "new:N" → id memoria creata
+  const runIds: string[] = [];
   const created: Memory[] = [];
+  let edgesCreated = 0;
+  let aliasesCreated = 0;
+  let acquisitionSeq = checkpoint.acquisitionSeq;
+  const assimilatedIds = new Set<string>();
 
-  db.exec("BEGIN");
-  try {
-    for (let i = 0; i < memories.length; i += 1) {
-      const m = memories[i]!;
-      const memory = createMemory(db, {
-        kind: m.kind as MemoryKind,
-        content: (m.content as string).trim(),
-        epistemic: (m.epistemic as EpistemicState | undefined) ?? "hypothesis",
-        project: input.project ?? (typeof m.project === "string" && m.project.trim() ? m.project.trim() : undefined),
-        ...(input.repo != null ? { repo: input.repo } : {}),
-        ...(input.domain != null ? { domain: input.domain } : {}),
-        ...(Array.isArray(m.tags) && m.tags.length > 0 ? { tags: m.tags as string[] } : {}),
-        provenance: {
+  for (let bi = 0; bi < batches.length; bi += 1) {
+    const batch = batches[bi]!;
+    const isLast = bi === batches.length - 1;
+    const run = startRun(db, { mode, provider: provider.name, model: provider.model });
+    runIds.push(run.id);
+
+    // I batch successivi vedono le memorie create nei precedenti: il modello
+    // ha il materiale per non duplicare within lo stesso pass.
+    const context =
+      created.length === 0
+        ? baseContext
+        : [
+            ...baseContext,
+            ...created.map((m) => ({
+              id: m.id,
+              kind: m.kind,
+              epistemic: m.epistemic,
+              lifecycle: m.lifecycle,
+              content: m.content,
+              ...(m.tags.length > 0 ? { tags: m.tags } : {}),
+              project: m.project,
+            })),
+          ];
+
+    let text: string;
+    try {
+      text = await provider.complete(buildReflectMessages({
+        transcript: input.transcript,
+        context,
+        project: input.project ?? undefined,
+        ...(associative != null ? { associative } : {}),
+        ...(batch.length > 0 ? { acquisitions: batch } : {}),
+      }));
+    } catch (err) {
+      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length } });
+      throw err;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = extractJsonObject(text);
+    } catch (err) {
+      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length } });
+      throw err;
+    }
+
+    const { memories, edges, aliases, errors } = validateReflectOutput(db, parsed);
+    if (errors.length > 0) {
+      endRun(db, run.id, { outcome: "error", stats: { errors, batch: bi + 1, batches: batches.length } });
+      throw new Error(`reflect: output del modello non valido (batch ${bi + 1}/${batches.length}):\n- ${errors.join("\n- ")}`);
+    }
+
+    const sourceRefs = input.sourceRefs ?? [`session:${sessionId}`];
+    const refMap = new Map<string, string>(); // "new:N" → id memoria creata (scope: batch)
+    const batchSeq = batch.length > 0 ? Math.max(...batch.map((b) => b.seq)) : acquisitionSeq;
+    let batchMemories = 0;
+
+    db.exec("BEGIN");
+    try {
+      for (let i = 0; i < memories.length; i += 1) {
+        const m = memories[i]!;
+        const memory = createMemory(db, {
+          kind: m.kind as MemoryKind,
+          content: (m.content as string).trim(),
+          epistemic: (m.epistemic as EpistemicState | undefined) ?? "hypothesis",
+          project: input.project ?? (typeof m.project === "string" && m.project.trim() ? m.project.trim() : undefined),
+          ...(input.repo != null ? { repo: input.repo } : {}),
+          ...(input.domain != null ? { domain: input.domain } : {}),
+          ...(Array.isArray(m.tags) && m.tags.length > 0 ? { tags: m.tags as string[] } : {}),
+          provenance: {
+            sessionId,
+            sourceRefs,
+            mode,
+            provider: provider.name,
+            runId: run.id,
+            capturedAt: Date.now(),
+          },
+        });
+        refMap.set(`new:${i}`, memory.id);
+        created.push(memory);
+        batchMemories += 1;
+      }
+
+      for (const e of edges) {
+        const fromId = typeof e.from === "string" && /^new:\d+$/.test(e.from) ? refMap.get(e.from)! : (e.from as string);
+        const toId = typeof e.to === "string" && /^new:\d+$/.test(e.to) ? refMap.get(e.to)! : (e.to as string);
+        createEdge(db, {
+          fromId,
+          toId,
+          relation: (e.relation as string).trim(),
+          provenance: {
+            sessionId,
+            sourceRefs,
+            mode,
+            provider: provider.name,
+            runId: run.id,
+            capturedAt: Date.now(),
+          },
+        });
+      }
+
+      for (const a of aliases) {
+        const memoryId = /^new:\d+$/.test(a.memory as string) ? refMap.get(a.memory as string)! : (a.memory as string);
+        addAlias(db, (a.text as string).trim(), memoryId);
+      }
+
+      // Checkpoint di riflessione: avanza SOLO qui, dentro la stessa transazione
+      // delle scritture. Un ROLLBACK lo lascia dov'era — al retry gli stessi
+      // batch vengono riprocessati da puliti. `acquisition_seq` arriva al max
+      // seq del batch CORRENTE (gli estratti realmente presentati e
+      // consolidati qui); `processed_count` solo con l'ULTIMO batch (il
+      // transcript si considera riflesso a ciclo completo). MAX() sulle due
+      // colonne: un contenuto riavvolto non fa retrocedere il checkpoint.
+      if (batch.length > 0 || (isLast && input.checkpointProcessedCount !== undefined)) {
+        const now = Date.now();
+        db.prepare(
+          `INSERT INTO reflect_checkpoints (session_id, processed_count, acquisition_seq, last_reflected_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             processed_count = MAX(processed_count, excluded.processed_count),
+             acquisition_seq = MAX(acquisition_seq, excluded.acquisition_seq),
+             last_reflected_at = excluded.last_reflected_at,
+             updated_at = excluded.updated_at`,
+        ).run(
           sessionId,
-          sourceRefs,
-          mode,
-          provider: provider.name,
-          runId: run.id,
-          capturedAt: Date.now(),
-        },
-      });
-      refMap.set(`new:${i}`, memory.id);
-      created.push(memory);
+          isLast ? (input.checkpointProcessedCount ?? checkpoint.processedCount) : checkpoint.processedCount,
+          Math.max(acquisitionSeq, batchSeq),
+          now,
+          now,
+        );
+      }
+
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length } });
+      throw err;
     }
 
-    for (const e of edges) {
-      const fromId = typeof e.from === "string" && /^new:\d+$/.test(e.from) ? refMap.get(e.from)! : (e.from as string);
-      const toId = typeof e.to === "string" && /^new:\d+$/.test(e.to) ? refMap.get(e.to)! : (e.to as string);
-      createEdge(db, {
-        fromId,
-        toId,
-        relation: (e.relation as string).trim(),
-        provenance: {
-          sessionId,
-          sourceRefs,
-          mode,
-          provider: provider.name,
-          runId: run.id,
-          capturedAt: Date.now(),
-        },
-      });
-    }
-
-    for (const a of aliases) {
-      const memoryId = /^new:\d+$/.test(a.memory as string) ? refMap.get(a.memory as string)! : (a.memory as string);
-      addAlias(db, (a.text as string).trim(), memoryId);
-    }
-
-    // Checkpoint di riflessione: avanza SOLO qui, dentro la stessa transazione
-    // delle scritture. Un ROLLBACK lo lascia dov'era — al retry le stesse
-    // acquisizioni e gli stessi messaggi vengono riprocessati da puliti.
-    // MAX() sulle due colonne: un contenuto riavvolto non fa retrocedere il
-    // checkpoint (la reflection riemette comunque, il dedup dottrinale regge).
-    if (input.checkpointProcessedCount !== undefined || input.acquisitions) {
-      const now = Date.now();
-      db.prepare(
-        `INSERT INTO reflect_checkpoints (session_id, processed_count, acquisition_seq, last_reflected_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(session_id) DO UPDATE SET
-           processed_count = MAX(processed_count, excluded.processed_count),
-           acquisition_seq = MAX(acquisition_seq, excluded.acquisition_seq),
-           last_reflected_at = excluded.last_reflected_at,
-           updated_at = excluded.updated_at`,
-      ).run(
-        sessionId,
-        input.checkpointProcessedCount ?? checkpoint.processedCount,
-        acquisitionSeq,
-        now,
-        now,
-      );
-    }
-
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
-    throw err;
+    acquisitionSeq = Math.max(acquisitionSeq, batchSeq);
+    for (const b of batch) assimilatedIds.add(b.baseId);
+    edgesCreated += edges.length;
+    aliasesCreated += aliases.length;
+    endRun(db, run.id, {
+      outcome: "ok",
+      stats: {
+        memoriesCreated: batchMemories,
+        edgesProposed: edges.length,
+        aliasesAdded: aliases.length,
+        batch: bi + 1,
+        batches: batches.length,
+        acquisitions: batch.length,
+      },
+    });
   }
 
   const stats = {
     memoriesCreated: created.length,
-    edgesProposed: edges.length,
-    aliasesAdded: aliases.length,
+    edgesProposed: edgesCreated,
+    aliasesAdded: aliasesCreated,
   };
-  const finished = endRun(db, run.id, { outcome: "ok", stats });
   return {
-    runId: finished.id,
+    runId: runIds[runIds.length - 1]!,
+    runIds,
     memories: created,
-    edgesCreated: edges.length,
-    aliasesCreated: aliases.length,
+    edgesCreated,
+    aliasesCreated,
     retrievedMemories,
-    acquisitionsProcessed: acquisitions.length,
+    acquisitionsProcessed: assimilatedIds.size,
+    batches: batches.length,
     stats,
   };
 }
