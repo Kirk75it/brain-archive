@@ -629,3 +629,60 @@ conoscenza può essere `used` in un pass e `verified` in un altro, con prove
 distinte). Le evidence sono citazioni, non payload interi (dimensione limitata).
 Le classificazioni nascono solo nelle riflessioni con acquisizioni pending: una
 `reflect` manuale senza estratti non ne produce.
+
+## D23 — Assimilazione per parte degli estratti multipart (fix: parti perse a metà batch)
+
+**Problema.** `splitAcquisitions` spezza gli estratti oversize in parti
+numerate (`acN.p1..pM`) che `planBatches` può distribuire su più batch; ma la
+riga fonte si marcava assimilata dopo il primo batch che conteneva QUALSIASI
+parte (`markSourcesAssimilated` per id base). Se un batch successivo falliva,
+alla ripresa le parti incomplete non tornavano più in pending (fonte già
+assimilata) → perdita permanente di documentazione.
+
+**Correzione.** Avanzamento persistente per singola parte
+(`acquired_part_progress`, schema v7): PK `(sessione, estratto, parte)` =
+identificatore stabile, `INSERT OR IGNORE` = idempotenza; ogni batch committato
+registra le proprie parti (`recordPartProgress`, dentro la transazione del
+batch). La riga fonte si marca assimilaSolo quando TUTTE le parti
+1..partsTotal hanno avanzamento (`assimilateCompleteSources`): un fallimento a
+metà batch non marca la fonte, le parti incomplete tornano in pending alla
+ripresa e le parti completate non vengono ripresentate (filtro
+`listAssimilatedParts` prima del batching, numerazione originale `[parte k/n]`).
+
+**Razionale.** Stesso principio di D18: il progresso avanza solo su ciò che è
+stato effettivamente presentato E consolidato, per batch, atomicamente.
+Identificatori stabili e idempotenza rendono la ripresa esatta e le ri-esecuzioni
+innocue (ri-registrare una parte non duplica).
+
+**Conseguenze.** Un singolo fallimento di batch non perde parti; la ripresa
+ripresenta solo le incomplete. Una fonte è assimilata solo a tutte le parti
+consolidate. Le righe di avanzamento si accumulano per (sessione, estratto,
+parte) — dimensione limitata dalla dimensione dell'estratto.
+
+## D24 — Finestra incrementale dal checkpoint; checkpoint onesto in troncatura (fix)
+
+**Problema.** Il trigger calcolava la finestra come `from = totale -
+contextMessages`: i messaggi fra il checkpoint persistito e la coda non
+sarebbero mai stati presentati, ma il checkpoint avanzava oltre loro (perdita
+silenziosa — stessa classe del bug D18, sul lato transcript). Inoltre, con la
+troncatura a 100k caratteri il checkpoint avanzava al totale anche quando la
+testa della finestra non era stata presentata.
+
+**Correzione.** `from = max(0, lastReflectedCount - contextMessages)`: la
+finestra comprende TUTTI i messaggi nuovi dall'ultimo checkpoint, preceduti da
+una coda di contesto limitata (ri-presentata di proposito; anti-duplicazione:
+contesto + retrieval). `flattenWindow` ora riporta `presentedFrom` (primo
+messaggio significativo integralmente trattenuto dopo la troncatura); in
+troncatura il checkpoint (`checkpointProcessedCount` e contatore del trigger)
+avanza solo fino a `presentedFrom`, mai oltre i contenuti effettivamente
+presentati e consolidati.
+
+**Razionale.** Il checkpoint è un'affermazione su cosa il modello ha visto: non
+deve mai coprire contenuto non presentato. Il primo pass (checkpoint 0)
+presentava solo la coda e perdeva la testa: ora presenta l'intera sessione.
+
+**Conseguenze.** Con troncatura, i pass successivi fanno scorrere la finestra
+al crescere della sessione (progresso lento ma onesto, throttle incluso). Un
+singolo messaggio > 100k caratteri può essere solo parzialmente riflessato:
+limite intrinseco del cap, documentato. La coda di contesto è ri-presentata a
+ogni pass: il modello la vede già consolidata nel contesto memorie.

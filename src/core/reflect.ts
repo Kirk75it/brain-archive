@@ -21,7 +21,9 @@
  * prompt non vengono mai saltati — vengono spezzati in parti numerate e
  * presentati su più chiamate consecutive; checkpoint e scritture avanzano
  * per batch, così un errore fa ripartire il retry dal primo batch non
- * completato (idempotente e resistente ai riavvii).
+ * completato (idempotente e resistente ai riavvii). L'avanzamento è tracciato
+ * per singola parte (D23): la riga fonte si marca assimilata solo a tutte le
+ * sue parti consolidate — un fallimento a metà non perde le parti residue.
  *
  * Classificazione d'uso dei contenuti acquisiti (issue 5, D22): il modello
  * identifica quando un contenuto documentale è stato consultato/usato/
@@ -45,9 +47,11 @@ import { addAlias } from "./aliases.ts";
 import { listMemories } from "./memories.ts";
 import { renderSubgraph, searchSubgraph } from "./search.ts";
 import {
+  assimilateCompleteSources,
+  listAssimilatedParts,
   listPendingAcquisitions,
-  markSourcesAssimilated,
   recordAcquisitionUsage,
+  recordPartProgress,
   type AcquisitionUsageClassification,
 } from "./acquisition.ts";
 import type { EpistemicState, Memory, MemoryKind } from "./types.ts";
@@ -377,6 +381,11 @@ export async function reflect(
   const pendingAcq = input.acquisitions
     ? listPendingAcquisitions(db, sessionId, 0)
     : [];
+  // Avanzamento per parte (D23): le parti già consolidate in batch committati
+  // non vengono ripresentate (identificatori stabili `acN.pK`, idempotenza dal
+  // filtro); le fonti incomplete restano pending finché tutte le parti non
+  // sono state presentate E consolidate.
+  const doneParts = listAssimilatedParts(db, sessionId);
   let batches: PresentedAcquisition[][] = planBatches(
     splitAcquisitions(
       pendingAcq.map((a) => {
@@ -394,7 +403,7 @@ export async function reflect(
           content: a.content,
         };
       }),
-    ),
+    ).filter((p) => !doneParts.has(`${p.baseId}.p${p.part}`)),
   );
   // Senza acquisizioni il transcript va comunque riflettuto: batch singolo vuoto.
   if (batches.length === 0) batches = [[]];
@@ -558,16 +567,18 @@ export async function reflect(
       }
       usageRecorded += usages.length;
 
-      // Assimilazione per-singola-riga-fonte della sessione: gli estratti
-      // presentati in questo batch sono marcati DENTRO la stessa transazione.
-      // ROLLBACK → non assimilati → riprocessati al retry (né persi né
-      // duplicati); COMMIT → definitiva.
+      // Avanzamento per parte + assimilazione gated (D23): ogni batch
+      // committato registra le sue parti (PK stabile, INSERT OR IGNORE →
+      // idempotente); le riga fonte si marcano assimilate SOLO a tutte le
+      // parti complete. ROLLBACK → nessun record → il batch è riprocessato;
+      // COMMIT → definitivo.
       if (batch.length > 0) {
-        markSourcesAssimilated(
+        recordPartProgress(
           db,
           sessionId,
-          [...new Set(batch.map((b) => b.baseId))],
+          batch.map((b) => ({ acquisitionId: b.baseId, part: b.part, partsTotal: b.parts })),
         );
+        assimilateCompleteSources(db, sessionId, [...new Set(batch.map((b) => b.baseId))]);
       }
 
       // Checkpoint di riflessione: avanza SOLO qui, dentro la stessa transazione

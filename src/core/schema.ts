@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 interface Migration {
   version: number;
@@ -371,6 +371,29 @@ export const MIGRATIONS: Migration[] = [
 
         CREATE INDEX idx_acqusage_acq     ON acquired_usage(acquisition_id);
         CREATE INDEX idx_acqusage_session ON acquired_usage(session_id);
+      `);
+    },
+  },
+  {
+    version: 7,
+    up: (db) => {
+      // Avanzamento per singola parte degli estratti acquisiti (fix D23):
+      // un estratto oversize è spezzato in parti numerate che `planBatches`
+      // può distribuire su più batch; la riga fonte si marca assimilata SOLO
+      // quando tutte le sue parti sono state presentate E consolidate in batch
+      // committati. PK (sessione, estratto, parte) = identificatore stabile;
+      // INSERT OR IGNORE = idempotenza (ri-eseguire un batch non duplica).
+      db.exec(`
+        CREATE TABLE acquired_part_progress (
+          session_id     TEXT NOT NULL,
+          acquisition_id TEXT NOT NULL REFERENCES acquired_content(id),
+          part           INTEGER NOT NULL,
+          parts_total    INTEGER NOT NULL,
+          assimilated_at INTEGER NOT NULL,
+          PRIMARY KEY (session_id, acquisition_id, part)
+        );
+
+        CREATE INDEX idx_acpp_session ON acquired_part_progress(session_id, acquisition_id);
       `);
     },
   },

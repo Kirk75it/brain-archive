@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openBrain, type BrainDb } from "../src/core/schema.ts";
 import { reflect, getReflectCheckpoint } from "../src/core/reflect.ts";
-import { captureContent } from "../src/core/acquisition.ts";
+import { captureContent, listPartProgress, listPendingAcquisitions } from "../src/core/acquisition.ts";
 import { listRuns } from "../src/core/runs.ts";
 import { listMemories } from "../src/core/memories.ts";
 import {
@@ -235,4 +235,60 @@ test("reflect: nessun pending → singola chiamata senza sezione acquisiti", asy
   assert.equal(result.batches, 1);
   assert.equal(result.acquisitionsProcessed, 0);
   assert.ok(!userContents(provider)[0]!.includes("Contenuti acquisiti"));
+});
+
+test("reflect: documento multipart su più batch con errore a metà → ripresa per parte senza perdite né duplicati (D23)", async () => {
+  const db = openBrain();
+  // Documento da 50.000 caratteri → 13 parti (12×4000 + 2000) → 3 batch (5/5/3).
+  captureContent(db, {
+    sessionId: "sA",
+    toolName: "read",
+    sourceKind: "file",
+    sourceRef: "big-doc.md",
+    content: "y".repeat(50_000),
+  });
+
+  // Pass 1: batch 1 (parti 1-5) ok, batch 2 fallisce.
+  const p1 = new FakeProvider([reflectJson("memoria batch 1"), new Error("provider ko")]);
+  await assert.rejects(
+    () => reflect(db, p1, { sessionId: "sA", transcript: TRANSCRIPT, acquisitions: true }),
+    /provider ko/,
+  );
+  // Batch 1 committato: 5 parti su 13 con avanzamento; la fonte NON è
+  // assimilata (incompleta): le parti 6-13 tornano in pending alla ripresa.
+  assert.deepEqual(listPartProgress(db, "sA").map((r) => r.part), [1, 2, 3, 4, 5]);
+  assert.equal(listPendingAcquisitions(db, "sA").length, 1, "fonte ancora pending");
+  assert.equal(listMemories(db).length, 1);
+
+  // "Riavvio": nuovo provider sullo stesso db (tutto lo stato è persistito).
+  // La ripresa presenta solo le parti incomplete (6-13) su 2 batch; il terzo
+  // batch completa il documento.
+  const p2 = new FakeProvider([reflectJson("memoria resume 1"), reflectJson("memoria resume 2")]);
+  const result = await reflect(db, p2, {
+    sessionId: "sA",
+    transcript: TRANSCRIPT,
+    acquisitions: true,
+  });
+  assert.equal(p2.calls.length, 2);
+  const parts2 = new Set<number>();
+  for (const p of userContents(p2)) {
+    for (const m of p.matchAll(/\[parte (\d+)\/13\]/g)) {
+      const part = Number(m[1]!);
+      assert.ok(part >= 6, `parte ${part} già completata: non ripresentata`);
+      parts2.add(part);
+    }
+  }
+  assert.deepEqual(
+    [...parts2].sort((a, b) => a - b),
+    [6, 7, 8, 9, 10, 11, 12, 13],
+    "parti 6-13 presentate esattamente una volta",
+  );
+
+  // Tutte e 13 le parti consolidate: fonte assimilata, nulla perso, nulla duplicato.
+  assert.equal(listPartProgress(db, "sA").length, 13);
+  assert.deepEqual(listPendingAcquisitions(db, "sA"), [], "fonte completamente assimilata");
+  assert.equal(result.acquisitionsProcessed, 1, "le parti contano come un solo estratto");
+  const contents = listMemories(db).map((m) => m.content);
+  assert.equal(contents.length, 3, "1 memoria del pass 1 + 2 della ripresa");
+  assert.equal(new Set(contents).size, 3, "nessuna memoria duplicata");
 });

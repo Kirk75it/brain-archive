@@ -4,13 +4,17 @@ import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS, SCHEMA_VERSION, migrate, openBrain } from "../src/core/schema.ts";
 import {
   acquisitionSeq,
+  assimilateCompleteSources,
   captureContent,
   hashContent,
   listAcquisitions,
   listAcquisitionSources,
+  listAssimilatedParts,
+  listPartProgress,
   listPendingAcquisitions,
   markApplied,
   markSourcesAssimilated,
+  recordPartProgress,
 } from "../src/core/acquisition.ts";
 
 const baseInput = {
@@ -219,6 +223,36 @@ test("acquisitionSeq: suffisso numerico di acN", () => {
   assert.equal(acquisitionSeq("ac7"), 7);
   assert.equal(acquisitionSeq("ac123"), 123);
   assert.equal(acquisitionSeq("malformato"), 0);
+});
+
+test("assimilateCompleteSources: marca solo a tutte le parti registrate (D23)", () => {
+  const db = openBrain();
+  captureContent(db, { ...baseInput, content: "z".repeat(9000) });
+  const acq = listAcquisitions(db, "sA")[0]!;
+
+  // Avanzamento parziale: la fonte NON si marca, resta pending.
+  recordPartProgress(db, "sA", [
+    { acquisitionId: acq.id, part: 1, partsTotal: 3 },
+    { acquisitionId: acq.id, part: 2, partsTotal: 3 },
+  ]);
+  assert.equal(assimilateCompleteSources(db, "sA", [acq.id]), 0);
+  assert.equal(listPendingAcquisitions(db, "sA").length, 1);
+
+  // Idempotenza: ri-registrare una parte esistente non duplica.
+  recordPartProgress(db, "sA", [{ acquisitionId: acq.id, part: 1, partsTotal: 3 }]);
+  assert.equal(listPartProgress(db, "sA").length, 2);
+
+  // Completo: la fonte si marca, il pending si svuota, le parti sono
+  // elencate per il filtro di ripresentazione.
+  recordPartProgress(db, "sA", [{ acquisitionId: acq.id, part: 3, partsTotal: 3 }]);
+  assert.equal(assimilateCompleteSources(db, "sA", [acq.id]), 1);
+  assert.deepEqual(listPendingAcquisitions(db, "sA"), []);
+  const done = listAssimilatedParts(db, "sA");
+  assert.equal(done.size, 3);
+  assert.ok(done.has(`${acq.id}.p1`) && done.has(`${acq.id}.p2`) && done.has(`${acq.id}.p3`));
+
+  // Estratto sconosciuto (nessuna riga di avanzamento): non marcato, nessun errore.
+  assert.equal(assimilateCompleteSources(db, "sA", ["ac999"]), 0);
 });
 
 test("migrazione v4→v5: backfill fonti, merge per hash, assimilazione dal watermark", () => {

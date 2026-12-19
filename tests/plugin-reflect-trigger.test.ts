@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { openBrain, type BrainDb } from "../src/core/schema.ts";
 import { captureContent } from "../src/core/acquisition.ts";
 import { getReflectCheckpoint } from "../src/core/reflect.ts";
+import { flattenWindow } from "../src/plugin/transcript.ts";
 import { createMemory, listMemories } from "../src/core/memories.ts";
 import { listRuns } from "../src/core/runs.ts";
 import { createReflectTrigger } from "../src/plugin/reflect-trigger.ts";
@@ -243,23 +244,97 @@ test("trigger: checkpoint persistito — dopo un riavvio la sessione non si rifl
   assert.ok(!prompt.includes("user: ciao"), "con contextMessages=1 la finestra manda solo il nuovo");
 });
 
-test("trigger: finestra incrementale — contextMessages limita la coda nel prompt", async () => {
+test("trigger: finestra incrementale — primo pass tutto, poi coda di contesto + nuovi (D24)", async () => {
   const messages = [
     { type: "user", text: "domanda-vecchia" },
     { type: "assistant", content: [{ type: "text", text: "risposta-vecchia" }] },
     { type: "user", text: "domanda-nuova" },
   ];
   const s = setup({
-    script: [reflectJson("fatto X")],
+    script: [reflectJson("fatto X"), reflectJson("fatto Y")],
     throttleMs: 0,
     contextMessages: 2,
     contexts: { sA: messages },
   });
+  // Primo pass: checkpoint 0 → la finestra è l'intera sessione (nulla è
+  // ancora stato riflessato: il vecchio comportamento che presentava solo la
+  // coda perdeva in silenzio la testa).
   await s.trigger.onIdle("sA");
-  const prompt = (s.provider as FakeProvider).calls[0]!.map((m) => m.content).join("\n");
-  assert.ok(prompt.includes("domanda-nuova"), "il nuovo è nel prompt");
-  assert.ok(prompt.includes("risposta-vecchia"), "la coda di contesto recente resta");
-  assert.ok(!prompt.includes("domanda-vecchia"), "fuori dalla coda: escluso");
+  const prompt1 = (s.provider as FakeProvider).calls[0]!.map((m) => m.content).join("\n");
+  assert.ok(prompt1.includes("domanda-vecchia"), "primo pass: tutto è nuovo");
+  assert.ok(prompt1.includes("domanda-nuova"));
+
+  // Secondo pass: checkpoint=3, contextMessages=2 → from=1: coda di contesto
+  // + nuovi. La testa (riflessa nel pass 1) è fuori finestra.
+  s.contexts["sA"] = [...messages, { type: "user", text: "nuova-2" }];
+  s.advance(300_001);
+  await s.trigger.onIdle("sA");
+  const prompt2 = (s.provider as FakeProvider).calls[1]!.map((m) => m.content).join("\n");
+  assert.ok(prompt2.includes("nuova-2"), "il nuovo è nel prompt");
+  assert.ok(prompt2.includes("domanda-nuova"));
+  assert.ok(prompt2.includes("risposta-vecchia"), "la coda di contesto recente resta");
+  assert.ok(!prompt2.includes("domanda-vecchia"), "fuori dalla coda: già riflessa nel pass 1");
+  assert.equal(s.trigger.states.get("sA")!.lastReflectedCount, 4);
+});
+
+test("trigger: finestra = tutti i nuovi dal checkpoint + coda (checkpoint 40, totale 100, coda 20 — D24)", async () => {
+  const db = openBrain();
+  // Checkpoint persistito di un pass precedente: 40 messaggi significativi.
+  db.prepare(
+    `INSERT INTO reflect_checkpoints (session_id, processed_count, acquisition_seq, last_reflected_at, updated_at)
+     VALUES ('sA', 40, 0, 0, 0)`,
+  ).run();
+  const messages = Array.from({ length: 100 }, (_, i) => ({
+    type: "user" as const,
+    text: `msg-${String(i + 1).padStart(3, "0")}`,
+  }));
+  const provider = new FakeProvider([reflectJson("fatto X")]);
+  const trigger = createReflectTrigger({
+    db,
+    provider,
+    project: null,
+    throttleMs: 0,
+    contextMessages: 20,
+    getContext: async () => messages,
+  });
+  await trigger.onIdle("sA");
+  assert.equal(provider.calls.length, 1);
+  // from = 40-20 = 20 → finestra = significativi 21..100: tutti i nuovi
+  // dall'ultimo checkpoint, non solo gli ultimi 20.
+  const prompt = provider.calls[0]![1]!.content;
+  assert.ok(prompt.includes("msg-021"), "il primo nuovo dopo il checkpoint è nella finestra");
+  assert.ok(prompt.includes("msg-100"), "l'ultimo messaggio è nella finestra");
+  assert.ok(!prompt.includes("msg-020"), "fuori finestra: già riflesso, oltre la coda");
+  assert.ok(!prompt.includes("msg-001"));
+  assert.equal(getReflectCheckpoint(db, "sA").processedCount, 100);
+  assert.equal(trigger.states.get("sA")!.lastReflectedCount, 100);
+});
+
+test("trigger: troncatura 100k — il checkpoint si ferma a ciò che è stato presentato (D24)", async () => {
+  const db = openBrain();
+  // ~120k caratteri > MAX_TRANSCRIPT_CHARS (100k): la troncatura lascia la coda.
+  const messages = Array.from({ length: 30 }, (_, i) => ({
+    type: "user" as const,
+    text: `m${String(i + 1).padStart(2, "0")}: ${"x".repeat(3980)}`,
+  }));
+  const provider = new FakeProvider([reflectJson("fatto X")]);
+  const trigger = createReflectTrigger({
+    db,
+    provider,
+    project: null,
+    throttleMs: 0,
+    getContext: async () => messages,
+  });
+  await trigger.onIdle("sA");
+  const expected = flattenWindow(messages, 0);
+  assert.ok(expected.truncated, "il transcript della finestra è troncato");
+  const prompt = provider.calls[0]![1]!.content;
+  assert.ok(prompt.includes("m30:"), "la coda è presentata");
+  assert.ok(!prompt.includes("m01:"), "la testa troncata non è presentata");
+  // Il checkpoint è la prima sezione integralmente presentata, non il totale.
+  assert.ok(expected.presentedFrom < 30);
+  assert.equal(getReflectCheckpoint(db, "sA").processedCount, expected.presentedFrom);
+  assert.equal(trigger.states.get("sA")!.lastReflectedCount, expected.presentedFrom);
 });
 
 test("trigger: estratti acquisiti pending → nel prompt e processati (log)", async () => {

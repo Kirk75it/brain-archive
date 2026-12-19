@@ -72,9 +72,11 @@ Il progresso è **persistito** (`reflect_checkpoints`: `processed_count` +
 `acquisition_seq`, avanzati solo a successo nella stessa transazione delle
 scritture): al riavvio del plugin la sessione riparte dal checkpoint, senza
 rielaborare il transcript integrale e senza duplicare memorie o assimilazioni.
-L'assimilazione dei singoli estratti è tracciata per riga fonte
-(`acquired_source.assimilated_at`, D19): il pending è preciso e la ripresa dai
-batch è esatta (D18).
+L'assimilazione dei singoli estratti è tracciata per riga fonte e per singola
+parte (`acquired_source.assimilated_at` + `acquired_part_progress`, D19/D23):
+una fonte si assimila solo a tutte le parti consolidate, la finestra
+comprende tutti i nuovi dal checkpoint (D24) e in troncatura il checkpoint si
+ferma alla prima sezione effettivamente presentata.
 
 ## Classificazione dell'uso dei contenuti acquisiti (v3)
 

@@ -28,7 +28,9 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   con checkpoint esatto (D18), provenienza multipla degli estratti (D19,
   schema v5), query di retrieval sulla finestra recente (D20), acquisizione a
   categorie configurabili (D21), classificazione d'uso dei contenuti con
-  prove (D22, schema v6, dottrina v3).
+  prove (D22, schema v6, dottrina v3), avanzamento per parte degli estratti
+  multipart (D23, schema v7), finestra incrementale dal checkpoint con
+  checkpoint onesto in troncatura (D24).
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
 [docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D22).

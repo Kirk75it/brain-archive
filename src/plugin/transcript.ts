@@ -23,6 +23,13 @@ export interface FlattenResult {
   /** Messaggi "significativi" (user + assistant con contenuto): per il delta idle→idle. */
   messageCount: number;
   truncated: boolean;
+  /**
+   * Indice del primo messaggio significativo INTERAMENTE presente nel
+   * transcript prodotto: senza troncatura coincide con `fromSignificant`; con
+   * troncatura (coda mantenuta) identifica la prima sezione realmente
+   * presentata — il checkpoint non deve mai oltrepassarla (D24).
+   */
+  presentedFrom: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -62,8 +69,21 @@ export function flattenWindow(
   maxChars: number = MAX_TRANSCRIPT_CHARS,
 ): FlattenResult {
   const lines: string[] = [];
+  // Offset di partenza (nella stringa unita) della prima riga di ogni messaggio
+  // della finestra: serve a individuare il primo messaggio INTEGRAMENTE
+  // trattenuto dopo la troncatura (D24).
+  const msgOffsets: number[] = [];
+  let cursor = 0;
   let seen = 0; // messaggi significativi incontrati (finestra esclusa)
   let messageCount = 0;
+  const addWindowMessage = (msgLines: readonly string[]) => {
+    if (msgLines.length === 0) return;
+    msgOffsets.push(cursor);
+    for (const line of msgLines) {
+      lines.push(line);
+      cursor += line.length + 1; // +1 per lo "\n" di giunzione
+    }
+  };
   for (const msg of messages) {
     if (!isRecord(msg)) continue;
     const type = msg["type"];
@@ -71,7 +91,7 @@ export function flattenWindow(
       const text = str(msg["text"]);
       if (!text) continue;
       messageCount += 1;
-      if (seen >= fromSignificant) lines.push(`user: ${text}`);
+      if (seen >= fromSignificant) addWindowMessage([`user: ${text}`]);
       seen += 1;
       continue;
     }
@@ -95,7 +115,7 @@ export function flattenWindow(
       }
       if (msgLines.length === 0) continue;
       messageCount += 1;
-      if (seen >= fromSignificant) lines.push(...msgLines);
+      if (seen >= fromSignificant) addWindowMessage(msgLines);
       seen += 1;
       continue;
     }
@@ -103,11 +123,19 @@ export function flattenWindow(
   }
   let transcript = lines.join("\n");
   let truncated = false;
+  let presentedFrom = Math.min(fromSignificant, messageCount);
   if (transcript.length > maxChars) {
+    const cut = transcript.length - maxChars;
+    // Primo messaggio della finestra la cui prima riga inizia DOPO il taglio:
+    // tutte le sue righe sono integralmente trattenute. I messaggi precedenti
+    // sono parziali o caduti: non contano come presentati (D24).
+    let idx = msgOffsets.findIndex((off) => off >= cut);
+    if (idx < 0) idx = msgOffsets.length;
+    presentedFrom = Math.min(fromSignificant + idx, messageCount);
     transcript = transcript.slice(-maxChars);
     truncated = true;
   }
-  return { transcript, messageCount, truncated };
+  return { transcript, messageCount, truncated, presentedFrom };
 }
 
 /**

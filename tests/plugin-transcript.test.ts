@@ -119,6 +119,39 @@ test("flattenWindow: il troncamento vale sulla finestra prodotta", () => {
   assert.equal(messageCount, 2);
 });
 
+test("flattenWindow: presentedFrom — finestra intera senza troncatura, prima sezione presentata con troncatura (D24)", () => {
+  const messages = [
+    { type: "user", text: "uno" },
+    { type: "assistant", content: [{ type: "text", text: "risposta-uno" }] },
+    { type: "user", text: "due" },
+  ];
+  // Senza troncatura: presentedFrom = fromSignificant.
+  assert.equal(flattenWindow(messages, 0).presentedFrom, 0);
+  assert.equal(flattenWindow(messages, 1).presentedFrom, 1);
+  assert.equal(flattenWindow(messages, 9).presentedFrom, 3, "finestra vuota → fine del conteggio");
+
+  // Troncatura: righe da 105 char ("user: " + 100); unito = 317, maxChars 210
+  // → taglio a 107. Offset: msg0=0, msg1=106, msg2=212 → il primo
+  // integralmente trattenuto è msg2 → presentedFrom=2 (msg1 è parziale).
+  const big = [
+    { type: "user", text: "x".repeat(100) },
+    { type: "user", text: "y".repeat(100) },
+    { type: "user", text: "z".repeat(100) },
+  ];
+  const r = flattenWindow(big, 0, 210);
+  assert.equal(r.truncated, true);
+  assert.equal(r.presentedFrom, 2);
+  assert.ok(r.transcript.endsWith("z".repeat(100)), "tiene la coda");
+
+  // Troncatura che parte a metà finestra: from=1 → presentedFrom relativo
+  // alla finestra.
+  const r2 = flattenWindow(big, 1, 150);
+  // Finestra = msg1+msg2 (211 char) > 150 → taglio a 61; offset finestra:
+  // msg1=0, msg2=106 → primo trattenuto integralmente = msg2 → 1+1 = 2.
+  assert.equal(r2.truncated, true);
+  assert.equal(r2.presentedFrom, 2);
+});
+
 test("buildReflectQuery: testi utente concatenati, il resto ignorato", () => {
   const messages = [
     { type: "system", text: "rumore" },

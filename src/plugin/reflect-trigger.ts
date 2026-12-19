@@ -18,8 +18,10 @@
  * senza rielaborare il transcript integrale e senza duplicare memorie.
  *
  * Ogni pass manda al modello:
- * - solo il contenuto nuovo del transcript (più una coda di contesto recente,
- *   `contextMessages` messaggi significativi precedenti);
+ * - solo i messaggi nuovi dall'ultimo checkpoint (più una coda di contesto
+ *   recente, `contextMessages` messaggi significativi precedenti); in
+ *   troncatura (100k) il checkpoint si ferma alla prima sezione presentata
+ *   (D24: mai avanzare oltre i contenuti effettivamente presentati);
  * - il sottografo associativo recuperato con FTS5+grafo dalla query della
  *   finestra recente + le fonti degli estratti pending (criticità 2: il
  *   transcript iniziale non domina il retrieval; anche conoscenze vecchie o di
@@ -116,10 +118,20 @@ export function createReflectTrigger(deps: ReflectTriggerDeps): ReflectTrigger {
       // Contatore totale dei messaggi significativi (la finestra non lo cambia).
       const probe = flattenWindow(messages, 0);
       if (probe.messageCount <= state.lastReflectedCount) return;
-      // Nel prompt va solo il nuovo, con una coda di contesto recente.
-      const from = Math.max(0, probe.messageCount - (deps.contextMessages ?? DEFAULT_CONTEXT_MESSAGES));
-      const { transcript } = flattenWindow(messages, from);
+      // Finestra incrementale (fix D24): TUTTI i messaggi nuovi dall'ultimo
+      // checkpoint, preceduti da una coda di contesto limitata. `from` si
+      // calcola dal checkpoint PERSISTITO, non dal totale: altrimenti i
+      // messaggi fra checkpoint e coda non sarebbero mai presentati ma il
+      // checkpoint avanzerebbe oltre loro (perdita silenziosa).
+      const contextMessages = deps.contextMessages ?? DEFAULT_CONTEXT_MESSAGES;
+      const from = Math.max(0, state.lastReflectedCount - contextMessages);
+      const { transcript, truncated, presentedFrom } = flattenWindow(messages, from);
       if (!transcript.trim()) return;
+
+      // Checkpoint onesto (fix D24): non deve avanzare oltre i contenuti
+      // effettivamente presentati e consolidati — con la troncatura a 100k
+      // si ferma alla prima sezione integralmente presentata (`presentedFrom`).
+      const reflectedCount = truncated ? presentedFrom : probe.messageCount;
 
       // Query di retrieval (criticità 2): primarily la finestra nuova + le
       // fonti degli estratti pending (contenuti documentali dello stesso
@@ -151,12 +163,12 @@ export function createReflectTrigger(deps: ReflectTriggerDeps): ReflectTrigger {
           ...(query ? { query } : {}),
           ...(deps.retrieval ? { retrieval: deps.retrieval } : {}),
           acquisitions: deps.acquisitions !== false,
-          checkpointProcessedCount: probe.messageCount,
+          checkpointProcessedCount: reflectedCount,
         });
         // Il contatore avanza solo a successo (e `reflect()` persiste il
         // checkpoint nella stessa transazione delle scritture): un pass
         // fallito riprova oltre il throttle senza perdere i messaggi.
-        state.lastReflectedCount = probe.messageCount;
+        state.lastReflectedCount = reflectedCount;
         const extra =
           (result.retrievedMemories > 0 ? `, ${result.retrievedMemories} memorie recuperate` : "") +
           (result.acquisitionsProcessed > 0

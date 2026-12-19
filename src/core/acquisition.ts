@@ -496,3 +496,109 @@ export function listAcquisitionUsage(db: BrainDb, acquisitionId: string): Acquis
     createdAt: Number(row["created_at"]),
   }));
 }
+
+/** Una riga di avanzamento per parte di un estratto (scope: sessione). */
+export interface PartProgressRow {
+  sessionId: string;
+  acquisitionId: string;
+  part: number;
+  partsTotal: number;
+  assimilatedAt: number;
+}
+
+/**
+ * Registra l'avanzamento per singola parte di un estratto (fix D23): le parti
+ * di un batch committato. PK (sessione, estratto, parte) = identificatore
+ * stabile, `INSERT OR IGNORE` = idempotente (ri-registrare una parte non
+ * duplica né corrompe). Chiamato da `reflect()` dentro la transazione del
+ * batch: ROLLBACK → nessuna parte registrata → il batch è riprocessato.
+ */
+export function recordPartProgress(
+  db: BrainDb,
+  sessionId: string,
+  entries: ReadonlyArray<{ acquisitionId: string; part: number; partsTotal: number }>,
+): number {
+  if (!sessionId?.trim()) throw new Error("recordPartProgress: sessionId obbligatorio");
+  const now = Date.now();
+  const stmt = db.prepare(
+    `INSERT OR IGNORE INTO acquired_part_progress
+       (session_id, acquisition_id, part, parts_total, assimilated_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  let inserted = 0;
+  for (const e of entries) {
+    const res = stmt.run(sessionId, e.acquisitionId, e.part, e.partsTotal, now);
+    inserted += Number(res.changes ?? 0);
+  }
+  return inserted;
+}
+
+/**
+ * Parti già assimilate della sessione, come chiavi `"acN.pK"`: il pass di
+ * riflessione le filtra prima del batching (le parti completate non vengono
+ * ripresentate; quelle incomplete sì, con la numerazione originale).
+ */
+export function listAssimilatedParts(db: BrainDb, sessionId: string): Set<string> {
+  const rows = db
+    .prepare(`SELECT acquisition_id, part FROM acquired_part_progress WHERE session_id = ?`)
+    .all(sessionId) as SqlRow[];
+  const out = new Set<string>();
+  for (const row of rows) {
+    out.add(`${String(row["acquisition_id"])}.p${Number(row["part"])}`);
+  }
+  return out;
+}
+
+/** Righe di avanzamento per parte di una sessione (ispezione/test). */
+export function listPartProgress(db: BrainDb, sessionId: string): PartProgressRow[] {
+  const rows = db
+    .prepare(
+      `SELECT session_id, acquisition_id, part, parts_total, assimilated_at
+       FROM acquired_part_progress WHERE session_id = ?
+       ORDER BY acquisition_id, part`,
+    )
+    .all(sessionId) as SqlRow[];
+  return rows.map((row) => ({
+    sessionId: String(row["session_id"]),
+    acquisitionId: String(row["acquisition_id"]),
+    part: Number(row["part"]),
+    partsTotal: Number(row["parts_total"]),
+    assimilatedAt: Number(row["assimilated_at"]),
+  }));
+}
+
+/**
+ * Marca assimilate le riga fonte SOLO degli estratti di cui TUTTE le parti
+ * (1..partsTotal) hanno avanzamento registrato (fix D23): un fallimento a
+ * metà batch NON marca la fonte — le parti incomplete tornano in pending alla
+ * ripresa, quelle completate non vengono ripresentate. Una fonte è
+ * completamente assimilata solo a parti tutte consolidate.
+ */
+export function assimilateCompleteSources(
+  db: BrainDb,
+  sessionId: string,
+  acquisitionIds: readonly string[],
+): number {
+  if (!sessionId?.trim() || acquisitionIds.length === 0) return 0;
+  const now = Date.now();
+  let marked = 0;
+  for (const acquisitionId of acquisitionIds) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(DISTINCT part) AS n, MAX(parts_total) AS total
+         FROM acquired_part_progress
+         WHERE session_id = ? AND acquisition_id = ?`,
+      )
+      .get(sessionId, acquisitionId) as { n: number; total: number } | undefined;
+    if (!row || Number(row.total) <= 0) continue;
+    if (Number(row.n) < Number(row.total)) continue; // incompleto: non marcare
+    const res = db
+      .prepare(
+        `UPDATE acquired_source SET assimilated_at = ?
+         WHERE session_id = ? AND acquisition_id = ? AND assimilated_at IS NULL`,
+      )
+      .run(now, sessionId, acquisitionId);
+    marked += Number(res.changes ?? 0);
+  }
+  return marked;
+}
