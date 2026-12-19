@@ -1,0 +1,9 @@
+{
+  "name": "brain-archive-opencode",
+  "version": "0.1.0",
+  "description": "Plugin OpenCode per brain-archive: iniezione del sottografo associativo, riflessione automatica a idle, tool brain_search/brain_get/brain_link.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  }
+}

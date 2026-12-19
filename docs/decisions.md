@@ -292,4 +292,87 @@ senza chiamata al modello rende la riesecuzione a costo zero.
 **Conseguenze.** Limite noto: il contesto di conoscenze è scoped alla sola fonte
 (`source:<sessionId>`): generalizzazioni cross-fonte richiedono un pass separato
 (non in v1). Gli episodi sono dati in input dal chiamante (CLI: file JSON/JSONL);
-l' indexing delle sessioni host è responsabilità dell'integrazione (Fase 3).
+l'indexing delle sessioni host è responsabilità dell'integrazione (Fase 3).
+
+## D14 — Plugin OpenCode: guscio sottile, tutto il modello nel core testabile
+
+**Contesto.** La Fase 3 porta il brain dentro OpenCode (plugin server: tool +
+hook di sessione). Il rischio è duplicare logica nel glue host: prompt, validazione
+e scritture divergerebbero da CLI e core, e il glue non sarebbe testabile senza
+un runtime OpenCode.
+
+**Decisione.** Il plugin è un guscio sottile (`src/plugin/`) sopra il core:
+ogni superficie è un modulo puro con dipendenze iniettabili, testato con fake
+(`tests/plugin-*.test.ts`):
+- `options.ts` — risoluzione opzioni (plugin → `~/.brain/config.json` → default),
+  errori espliciti su valori malformati;
+- `host.ts` — `createHostProvider(generate, getModel)`: il modello host arriva da
+  `ctx.experimental.generate.text` (generazione stateless prompt→testo, i messaggi
+  vengono appiattiti in `[role]\ncontent`); `captureModelRef` valida best-effort il
+  `Model.Ref` catturato dall'hook `context` per il run log; il `model` del provider
+  è un getter dinamico (cambio modello in sessione riflesso subito);
+- `transcript.ts` — appiattimento dei messaggi persistiti (`SessionMessageInfo`) in
+  transcript per la riflessione (solo traiettoria: testo + chiamate tool con stato,
+  mai payload) ed estrazione del primo messaggio utente (forma AI SDK) per il
+  retrieval; cap 100k caratteri, si tiene la coda;
+- `inject.ts` / `tools.ts` / `reflect-trigger.ts` — iniezione, tool
+  `brain_search`/`brain_get`/`brain_link`, trigger idle;
+- `index.ts` — `wireBrain(ctx, deps)` cabla tutto su `Plugin.Context` e ritorna
+  `dispose()`; `Plugin.define({id:"brain-archive"})` è 3 righe.
+
+Provider del plugin: `resolveProvider({config, host})` — la config openai-compat
+ha la priorità, senza config si usa il modello host (zero chiavi, zero secondo
+server, principio 4 del piano). Cablaggio testato con un `Plugin.Context` fake
+(parziale): `tool.transform`, `session.hook`, `session.context`,
+`experimental.generate` rinviato. `wireBrain` accetta `deps.config` per
+l'ermeticità dei test (la config reale dell'operatore non entra nei test).
+
+**Razionale.** Il core resta host-agnostic (D11) e la stessa logica di riflessione
+gira identica da CLI e da plugin: un bug di validazione si corregge una volta.
+I test del glue usano fake minimi, non mock del runtime: nessuna dipendenza da
+OpenCode nella suite (il tipo `Plugin.Context` è l'unica superficie che il fake
+imita).
+
+**Conseguenze.** La generazione host è stateless (niente ruoli nel provider
+sottostante): il prompt appiattito è la forma che il modello host vede — limite
+accettato, coperto dal contratto `LlmProvider`. Limite noto: il wiring su
+`Plugin.Context` reale è verificato solo da test manuale in sessione (le API
+`tool.transform`/`session.hook`/`experimental.idle` sono del runtime host, non
+testabili in suite). Limite: un solo host (OpenCode); altri host richiederanno
+un guscio proprio sopra lo stesso core.
+
+## D15 — Iniezione cacheata e trigger idle con tre guardie
+
+**Contesto.** L'iniezione del sottografo gira a ogni chiamata dell'hook `context`
+(ogni turno); il trigger di riflessione gira a ogni idle della sessione. Entrambi
+possono fire spesso: il costo va controllato senza perdere qualità.
+
+**Decisione.**
+- **Iniezione**: il testo è calcolato una volta per sessione e cacheato in una
+  `Map<sessionID, string|null>` (cap 500 sessioni, eviction FIFO). Anche il
+  `null` (nessuna memoria rilevante) viene cacheato: il prefisso del prompt resta
+  identico tra i turni della sessione → prompt-cache del provider. Nessun messaggio
+  utente → nessuna query e **nessuna cache** (si riprova al turno successivo).
+- **Trigger idle** (`createReflectTrigger`): tre guardie — `inFlight` (una
+  riflessione per sessione alla volta), throttle temporale (default 5 min, che
+  vale **anche** dopo un fallimento: un provider rotto non deve essere martellato),
+  delta messaggi (si riflette solo se `messageCount` è cresciuto rispetto
+  all'ultimo pass **riuscito**; il contatore è in memoria, non nel db: al restart
+  si riparte puliti, il transcript è ricompleto). Stato per sessione con cap
+  (default 500, eviction della più vecchia).
+
+**Razionale.** La cache per sessione tiene stabile il prefisso (economicità) e
+rende l'iniezione deterministica tra i turni. Le tre guardie del trigger coprono
+tre failure mode distinti: concorrenza (due idle ravvicinati), costo (pass ripetuti
+su transcript invariato) e resilienza (retry oltre la finestra, mai a ripetizione).
+Il contatore del delta in memoria è una scelta: persisterebbe stato effimero nel
+db del core, contro la disciplina "il db contiene conoscenza, non stato di
+sessione".
+
+**Conseguenze.** Limite noto: una sessione la cui prima query non trova nulla non
+riceve iniezione nemmeno dopo che il brain ha imparato (la cache `null` regge per
+tutta la sessione) — accettato per la stabilità del prefisso; i tool
+`brain_search`/`brain_get` restano on-demand. Limite: con `reflectThrottleMs: 0`
+il throttle non opera (opzione ammessa per test/uso intensivo). Il log del
+trigger va su stderr solo per errori (i run ok sono nel db): il plugin non
+inquina l'output della sessione.

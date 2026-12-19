@@ -102,8 +102,9 @@ interface LlmProvider { complete(messages, opts): Promise<string> }
 - **CLI**: `brain reflect | consolidate | search | get | link | status`
 - **Plugin OpenCode** (primo host): iniezione inizio sessione (subgraph dal primo
   messaggio, budget configurabile), auto-riflessione a fine sessione (disattivabile),
-  tool `brain_search` / `brain_get` / `brain_link`. Dettaglio API plugin da
-  verificare in implementazione (tool + eventi sessione).
+  tool `brain_search` / `brain_get` / `brain_link`. Dettaglio API verificato in
+  implementazione: `tool.transform` + hook `session.context` e
+  `session.hook("experimental.idle")` (vedi D14 in docs/decisions.md).
 
 ## Fasi di implementazione
 | Fase | Contenuto | Verifica |
