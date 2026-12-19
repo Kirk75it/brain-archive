@@ -594,3 +594,38 @@ invariato (quelli delle categorie attive), ma la semantica passa da
 «allowlist» a «restringimento». L'override `tools` di una categoria
 SOSTITUISCE il default (non è un'unione). Filtri segreti, dedup globale e
 limiti per categoria restano invariati.
+
+## D22 — Classificazione d'uso dei contenuti acquisiti, con prove (schema v6)
+
+**Problema.** «read» e «applied» sono segnali grezzi (quest'ultimo solo quando
+edit/write opera sullo STESSO path): una conoscenza usata per produrre codice
+in un file diverso non veniva riconosciuta come applicata, e nulla distingueva
+«solo letta» da «usata concretamente / applicata in un'implementazione /
+verificata con prove».
+
+**Correzione.** Tabella `acquired_usage` (schema v6): durante la riflessione il
+modello classifica l'uso concreto di ogni estratto — `consulted` / `used` /
+`applied` / `verified` — con `evidence` (citazioni brevi dal transcript,
+obbligatorie e non vuote per `used`/`applied`/`verified`, facoltative per
+`consulted`). Le classificazioni:
+- riferiscono l'id BASE dell'estratto (le parti `acN.pK` di D18 si mappano su
+  `acN`): una classificazione per estratto;
+- sono validate come il resto dell'output (vocabolario, id presentati nel
+  batch, prove obbligatorie), con errori aggregati (D12);
+- sono persistite dentro la transazione del batch e tracciate al run di
+  riflessione che le ha prodotte (provenienza completa);
+- **non toccano lo stato epistemico**: sono evidenza grezza — il lifecycle
+  delle memorie resta l'unica via di promozione (D2/D6). Una procedura
+  applicata ma non testata NON diventa verificata.
+
+**Razionale.** «Applicata» come marker same-path è un'euristica che manca
+l'uso reale (codice prodotto in altri file); solo il modello può giudicare
+l'uso concreto dal transcript — ma il suo giudizio va conservato CON le prove
+e separato dall'asse epistemico, così un «verified» auto-dichiarato non
+promuove mai una memoria.
+
+**Conseguenze.** `acquired_usage` accumula storico (non sovrascrive: una
+conoscenza può essere `used` in un pass e `verified` in un altro, con prove
+distinte). Le evidence sono citazioni, non payload interi (dimensione limitata).
+Le classificazioni nascono solo nelle riflessioni con acquisizioni pending: una
+`reflect` manuale senza estratti non ne produce.

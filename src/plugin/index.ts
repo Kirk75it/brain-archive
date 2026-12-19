@@ -10,17 +10,22 @@
  * 2. **Riflessione automatica** (hook `experimental.idle`): a sessione idle,
  *    con throttle e delta messaggi persistito (`reflect_checkpoints`), il
  *    transcript nuovo + retrieval associativo + estratti acquisiti diventano
- *    memorie via `reflect()` — validate-then-write, archi `proposed`.
+ *    memorie via `reflect()` — validate-then-write, archi `proposed`,
+ *    classificazione d'uso dei contenuti con prove (`acquired_usage`, D22).
  * 3. **Tool** (`brain_search` / `brain_get` / `brain_link`): retrieval e
  *    proposta archi on-demand, per l'agente e per l'operatore.
  * 4. **Acquisizione selettiva** (hook `tool.execute.after`): gli estratti
- *    documentali dei tool in allowlist (read/skill/webfetch) finiscono in
- *    `acquired_content` con dedup e limite di dimensione; `edit`/`write`
- *    marcano le fonti lette come applicate (D16).
+ *    documentali dei tool delle categorie attive (D21) finiscono in
+ *    `acquired_content` con dedup globale per hash e provenienza per fonte
+ *    (`acquired_source`, D19), limite di dimensione e filtro segreti;
+ *    `edit`/`write` marcano le fonti lette come applicate (D16).
  *
  * Provider: `resolveProvider({config, host})` — la config `~/.brain/config.json`
  * (openai-compat) ha la priorità; senza config si usa il modello host tramite
  * `ctx.experimental.generate.text` (zero chiavi, zero secondo server).
+ *
+ * Privacy (cosa resta locale, cosa va al modello, come disattivare): vedi il
+ * README «Privacy e provider».
  *
  * Tutto ciò che il plugin fa con il modello o col db passa da moduli puri
  * testabili; qui c'è solo il cablaggio sul `Plugin.Context` reale.
