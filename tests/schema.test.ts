@@ -106,8 +106,8 @@ test("migrazione v1→v2 mappa gli stati storici sui due assi ortogonali", () =>
   ins.run("m5", "merged");
 
   const result = migrate(db);
-  assert.equal(result, 2);
-  assert.equal(schemaVersion(db), 2);
+  assert.equal(result, SCHEMA_VERSION, "tutte le migrazioni applicate fino alla versione corrente");
+  assert.equal(schemaVersion(db), SCHEMA_VERSION);
 
   const rows = db
     .prepare(`SELECT id, epistemic, lifecycle FROM memories ORDER BY id`)
@@ -121,6 +121,63 @@ test("migrazione v1→v2 mappa gli stati storici sui due assi ortogonali", () =>
   assert.deepEqual(byId.get("m5"), { id: "m5", epistemic: "hypothesis", lifecycle: "merged" });
 
   assert.ok(!columnNames(db, "memories").includes("status"), "colonna status rimossa");
+  db.close();
+});
+
+test("migrazione v3: dedup difensivo delle coppie alias e indice UNIQUE", () => {
+  // Ricostruisce un DB allo stato v2 (pre-indice UNIQUE) con coppie alias
+  // già duplicate e poi applica migrate(). Verifica: le coppie duplicate
+  // (case-insensitive) collassano sulla riga più vecchia; le coppie con
+  // memorie diverse sopravvivono (molti-a-molti); l'indice UNIQUE è attivo.
+  const db = new DatabaseSync(":memory:");
+  for (const m of MIGRATIONS) if (m.version <= 2) m.up(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  db.prepare(`INSERT INTO meta (key, value) VALUES ('schema_version', '2')`).run();
+
+  const insMem = db.prepare(
+    `INSERT INTO memories (id, kind, epistemic, lifecycle, content, provenance, created_at, updated_at)
+     VALUES (?, 'knowledge', 'observed', 'active', 'x', '{}', 0, 0)`,
+  );
+  insMem.run("m1");
+  insMem.run("m2");
+  const insAlias = db.prepare(
+    `INSERT INTO aliases (id, text, memory_id, created_at) VALUES (?, ?, ?, ?)`,
+  );
+  insAlias.run("a1", "Qwen4", "m1", 100);   // più vecchia → sopravvive il dedup
+  insAlias.run("a2", "qwen4", "m1", 200);   // coppia duplicata (case) → rimossa
+  insAlias.run("a3", "QWEN4", "m1", 300);   // coppia duplicata (case) → rimossa
+  insAlias.run("a4", "Qwen4", "m2", 400);   // memoria diversa → deve sopravvivere
+
+  const result = migrate(db);
+  assert.equal(result, SCHEMA_VERSION);
+
+  const rows = db
+    .prepare(`SELECT id, text, memory_id FROM aliases ORDER BY id`)
+    .all() as { id: string; text: string; memory_id: string }[];
+  assert.deepEqual(rows.map((r) => ({ ...r })), [
+    { id: "a1", text: "Qwen4", memory_id: "m1" },
+    { id: "a4", text: "Qwen4", memory_id: "m2" },
+  ], "dedup conservando la riga più vecchia e le memorie diverse");
+
+  // L'indice UNIQUE ora rifiuta coppie duplicate, anche via SQL diretto.
+  assert.throws(
+    () =>
+      db
+        .prepare(
+          `INSERT INTO aliases (id, text, memory_id, created_at) VALUES ('a5', 'qwen4', 'm1', 500)`,
+        )
+        .run(),
+    /UNIQUE/i,
+  );
+  // Stesso testo, memoria diversa: consentito (molti-a-molti).
+  insMem.run("m3");
+  assert.doesNotThrow(() =>
+    db
+      .prepare(
+        `INSERT INTO aliases (id, text, memory_id, created_at) VALUES ('a6', 'qwen4', 'm3', 600)`,
+      )
+      .run(),
+  );
   db.close();
 });
 

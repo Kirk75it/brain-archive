@@ -142,9 +142,46 @@ La correzione di un alias sbagliato = aggiungere l'alias corretto (il vecchio
 resta come pista). `findMemoryByAlias` fa match esatto case-insensitive con
 trim; in caso di collisione vince l'alias più vecchio.
 
+> **Superata (2026-12-19):** la semantica "collisione → vince il più vecchio"
+> è stata sostituita dal molti-a-molti — vedi D10. Resta valido il resto della
+> decisione (nessuna API di rimozione in v1; `findMemoryByAlias` è ora un
+> helper di compatibilità che restituisce la prima memoria tra tutte le
+> associate).
+
 **Razionale.** Minimizzare la superficie API in v1; un alias è metadato di
 riconoscimento, non contenuto — la sua rimozione non giustifica un machinery
 (soft-delete, indici FTS da riallineare) in questa fase.
+
+## D10 — Alias molti-a-molti: nessuna perdita di associazioni
+
+**Contesto.** La revisione dell'operatore (2026-12-19) ha osservato che un
+termine come "Qwen4" o "Loom" può identificare numerose esperienze e conoscenze
+differenti: il modello "collisione → vince il più vecchio" di D8 perdeva le
+associazioni aggiuntive.
+
+**Decisione.** Relazione molti-a-molti su `aliases`:
+- lo stesso testo può riferirsi a più memorie; una memoria può avere più alias;
+- unico vincolo: la coppia `(lower(text), memory_id)` non si duplica —
+  indice UNIQUE `idx_aliases_text_memory` (migrazione v3 con dedup difensivo
+  che conserva la riga più vecchia per ogni coppia esistente);
+- `addAlias` è idempotente sulla coppia (trim + case-insensitive): se l'associazione
+  esiste già restituisce la riga esistente;
+- `listMemoriesByAlias(text)` restituisce **tutte** le memorie associate
+  (dalla più vecchia); `findMemoryByAlias` resta come compat (prima o null);
+- il retrieval (`searchSubgraph`) era già molti-a-molti a valle (join FTS per
+  riga alias con dedup per-id): ora è coperto da test dedicati, incluse le
+  interazioni con `maxSeeds` e il budget token su risultati numerosi.
+
+**Razionale.** Le associazioni di riconoscimento sono conoscenza: "Qwen4" su
+dieci memorie diverse sono dieci fatti, non una collisione. Il dedup sulla
+coppa previene solo la vera ridondanza (stesso alias due volte sulla stessa
+memoria), non la ricchezza del grafo.
+
+**Conseguenze.** Lo schema passa a v3 (migrata in modo difensivo: DB v2 con
+coppie duplicate si convertono senza perdita, testato). `listAliasesByText`
+nuova per ispezione/debug. Limite accettato: un alias molto generico può
+generare molti seed — gestito dai tetti esistenti (`maxSeeds`, budget a drop
+interi), mai scartando in silenzio: `truncated` segnala il taglio.
 
 ## D9 — Stima token euristica e provenienza obbligatoria
 

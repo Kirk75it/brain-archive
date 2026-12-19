@@ -31,7 +31,7 @@ condivisa — non un archivio di transcript, ma un grafo di conoscenze con prove
 |---|---|
 | `memories` | id (mai riutilizzato), tipo, contenuto, stato epistemico, lifecycle, tag/metadata |
 | `edges` | from→to, etichetta relazione libera, stato, provenienza, lineage |
-| `aliases` | testo (nomi, concetti, soprannomi) → memory_id |
+| `aliases` | molti-a-molti: testo (nomi, concetti, soprannomi) ↔ memory_id; coppia (lower(text), memory_id) unica |
 | `verifications` | memoria, verdetto `confirm\|refute\|update`, refs evento, run id |
 | `sources` | sessioni/sorgenti con watermark di consolidamento |
 | `runs` | log dei pass di riflessione/consolidamento (mode, provider, esito) |

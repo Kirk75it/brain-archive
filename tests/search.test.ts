@@ -216,3 +216,48 @@ test("renderSubgraph: id, archi, stato, troncamento", () => {
   const empty = renderSubgraph(searchSubgraph(db, { query: "zzz-invisibile" }));
   assert.ok(empty.includes("nessuna memoria"));
 });
+
+test("retrieval many-a-molti: un alias condiviso restituisce tutte le memorie", () => {
+  // Revisione dell'operatore: "Qwen4" può identificare numerose conoscenze
+  // differenti — il retrieval non deve perderne nessuna.
+  const db = openBrain();
+  const a = mk(db, "esperienza con il deploy del kernel");
+  const b = mk(db, "conoscenza dell'architettura interna");
+  const c = mk(db, "outcome di un test automatico");
+  addAlias(db, "Qwen4", a.id);
+  addAlias(db, "Qwen4", b.id);
+  addAlias(db, "Qwen4", c.id);
+  const sub = searchSubgraph(db, { query: "Qwen4" });
+  assert.equal(sub.seeds.length, 3, "tutte le memorie associate all'alias");
+  assert.ok(sub.seeds.every((s) => s.via === "alias"));
+  assert.deepEqual(
+    new Set(sub.seeds.map((s) => s.memory.id)),
+    new Set([a.id, b.id, c.id]),
+  );
+});
+
+test("maxSeeds e budget gestiscono risultati numerosi da alias condivisi", () => {
+  const db = openBrain();
+  for (let i = 0; i < 12; i++) {
+    const m = mk(db, `memory number ${i} about deploy`);
+    addAlias(db, "DeployCore", m.id);
+  }
+  const capped = searchSubgraph(db, { query: "DeployCore", maxSeeds: 5 });
+  assert.equal(capped.seeds.length, 5, "il tetto sui seed si applica anche ai match multipli");
+
+  const tight = searchSubgraph(db, { query: "DeployCore", budgetTokens: 100 });
+  assert.equal(tight.truncated, true);
+  assert.ok(tight.seeds.length < 12, "il budget scarta item interi");
+  assert.ok(tight.seeds.length > 0);
+  for (const s of tight.seeds) {
+    assert.equal(s.memory.content.length > 10, true, "contenuto mai sliceato");
+  }
+
+  const generous = searchSubgraph(db, {
+    query: "DeployCore",
+    maxSeeds: 12,
+    budgetTokens: 100000,
+  });
+  assert.equal(generous.seeds.length, 12, "budget e tetto ampi: nessuna perdita");
+  assert.equal(generous.truncated, false);
+});

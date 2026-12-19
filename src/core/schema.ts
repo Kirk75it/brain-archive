@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 interface Migration {
   version: number;
@@ -174,6 +174,25 @@ export const MIGRATIONS: Migration[] = [
 
         CREATE INDEX idx_memories_epistemic ON memories(epistemic);
         CREATE INDEX idx_memories_lifecycle ON memories(lifecycle);
+      `);
+    },
+  },
+  {
+    version: 3,
+    up: (db) => {
+      // Alias molti-a-molti (revisione dell'operatore, 2026-12-19 — D10):
+      // lo stesso testo può identificare numerose conoscenze/esperienze
+      // ("Qwen4", "Loom") e tutte le associazioni devono essere conservate.
+      // Unico vincolo: la coppia (alias, memoria) non si duplica.
+      // Dedup difensivo delle coppie già esistenti (case-insensitive): si
+      // conserva la riga più vecchia. Il DELETE innescata il trigger FTS,
+      // quindi l'indice aliases_fts resta allineato.
+      db.exec(`
+        DELETE FROM aliases
+        WHERE rowid NOT IN (
+          SELECT MIN(rowid) FROM aliases GROUP BY lower(text), memory_id
+        );
+        CREATE UNIQUE INDEX idx_aliases_text_memory ON aliases(lower(text), memory_id);
       `);
     },
   },
