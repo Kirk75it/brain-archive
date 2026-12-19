@@ -1,16 +1,21 @@
 {
   "name": "brain-archive",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Cross-session associative memory for LLM operators: a knowledge graph with provenance, epistemic states, and fold-once discipline. Zero runtime dependencies (node:sqlite built-in).",
   "type": "module",
   "license": "MIT",
-  "main": "./src/core/schema.ts",
+  "main": "./src/core/index.ts",
   "exports": {
-    ".": "./src/core/schema.ts"
+    ".": "./src/core/index.ts",
+    "./core": "./src/core/index.ts"
+  },
+  "bin": {
+    "brain": "./src/cli.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"tests/**/*.test.ts\""
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "brain": "node src/cli.ts"
   },
   "engines": {
     "node": ">=22.5"

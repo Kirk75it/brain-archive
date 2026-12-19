@@ -158,3 +158,52 @@ export function rowToVerification(row: SqlRow): Verification {
     createdAt: num(row["created_at"]),
   };
 }
+
+/** Pass di riflessione/consolidamento (tabella `runs`). */
+export type RunMode = "auto" | "manual";
+export type RunOutcome = "ok" | "error" | "partial";
+
+export interface Run {
+  id: string;
+  mode: RunMode;
+  provider: string;
+  model: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  outcome: RunOutcome | null;
+  stats: Record<string, unknown> | null;
+}
+
+export function rowToRun(row: SqlRow): Run {
+  return {
+    id: str(row["id"]),
+    mode: str(row["mode"]) as RunMode,
+    provider: str(row["provider"]),
+    model: row["model"] == null ? null : str(row["model"]),
+    startedAt: num(row["started_at"]),
+    endedAt: row["ended_at"] == null ? null : num(row["ended_at"]),
+    outcome: row["outcome"] == null ? null : (str(row["outcome"]) as RunOutcome),
+    stats: row["stats"] == null ? null : json<Record<string, unknown>>(row["stats"]),
+  };
+}
+
+/** Sorgente di provenienza con watermark di consolidamento (tabella `sources`). */
+export interface Source {
+  id: string;
+  sessionId: string;
+  /** `'session'` (estendibile). */
+  kind: string;
+  /** Ultimo ref/seq elaborato. */
+  watermark: number;
+  lastProcessedAt: number | null;
+}
+
+export function rowToSource(row: SqlRow): Source {
+  return {
+    id: str(row["id"]),
+    sessionId: str(row["session_id"]),
+    kind: str(row["kind"]),
+    watermark: num(row["watermark"]),
+    lastProcessedAt: row["last_processed_at"] == null ? null : num(row["last_processed_at"]),
+  };
+}

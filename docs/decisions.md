@@ -15,7 +15,7 @@ fisico, provenienza obbligatoria) senza importare codice.
 **Razionale.** Il kernel risolve un problema diverso (compressione del contesto
 di un proxy LLM in tempo reale); brain-archive è un archivio persistente a lungo
 termine. Le discipline sono universali, il codice no: un import creerebbe un
-accoppiamento fragale e porterebbe dipendenze non necessarie in un progetto a
+accoppiamento fragile e porterebbe dipendenze non necessarie in un progetto a
 zero dipendenze runtime (solo `node:sqlite`).
 
 **Conseguenze.** Nessuna dipendenza da billion-context; i contratti sono
@@ -46,7 +46,7 @@ proprio la conoscenza più preziosa (gli errori noti).
 `superseded→hypothesis/superseded`, `merged→hypothesis/merged`. La migrazione è
 testata (DB v1 ricostruito in test). Limite accettato: il mapping perde
 informazioni storiche (un `superseded` v1 non dice *da chi*); recuperabile dai
-lineage Future archi creati dopo la migrazione.
+futuri archi creati dopo la migrazione.
 
 ## D3 — Lifecycle solo via fold, sempre con arco di lineage
 
@@ -83,7 +83,7 @@ riconoscibili via `isLineageRelation()` per la BFS.
 
 **Decisione.** `createEdge` è idempotente sulla terna `(from,to,relation)`
 (UNIQUE): se l'arco esiste come `proposed`/`supported` viene restituito
-inquadrato; se esiste come `rejected`/`retracted` viene *rianimato* a `proposed`
+invariato; se esiste come `rejected`/`retracted` viene *rianimato* a `proposed`
 con la nuova provenienza, sulla stessa riga.
 
 **Razionale.** I pass di riflessione sono ripetibili (consolidamento
@@ -112,7 +112,7 @@ la rende `refuted` senza stato stabilito da contradire; il contenuto resta.
 
 ## D7 — Retrieval: FTS5 seed + BFS con lineage escluso + budget a drop interi
 
-**Decisione.** La ricerca (`searchSubgraph`) è entirely locale:
+**Decisione.** La ricerca (`searchSubgraph`) è interamente locale:
 1. Query sanitizzata (fold accenti NFD, split su non-alfanumerici, token OR-join
    con virgolette) → FTS5 su `memories_fts` + `aliases_fts` → seed (bm25).
 2. Boost soft sul `project` corrente se indicato — **mai hard filter**: i tag sono
@@ -149,7 +149,7 @@ trim; in caso di collisione vince l'alias più vecchio.
 > associate).
 
 **Razionale.** Minimizzare la superficie API in v1; un alias è metadato di
-riconoscimento, non contenuto — la sua rimozione non giustifica un machinery
+riconoscimento, non contenuto — la sua rimozione non giustifica una macchina
 (soft-delete, indici FTS da riallineare) in questa fase.
 
 ## D10 — Alias molti-a-molti: nessuna perdita di associazioni
@@ -174,7 +174,7 @@ associazioni aggiuntive.
 
 **Razionale.** Le associazioni di riconoscimento sono conoscenza: "Qwen4" su
 dieci memorie diverse sono dieci fatti, non una collisione. Il dedup sulla
-coppa previene solo la vera ridondanza (stesso alias due volte sulla stessa
+coppia previene solo la vera ridondanza (stesso alias due volte sulla stessa
 memoria), non la ricchezza del grafo.
 
 **Conseguenze.** Lo schema passa a v3 (migrata in modo difensivo: DB v2 con
@@ -195,3 +195,101 @@ nessuna conoscenza entra nell'archivio senza traccia della sua origine.
 (target-dependent); il budget di retrieval ha tolleranza dell'ordine del 20-30%.
 La provenienza obbligatoria è la disciplina del kernel resa vincolo di tipo:
 le verifiche future (D6) dipendono dalle `sourceRefs`.
+
+## D11 — Provider: host iniettabile + openai-compat autonomo
+
+**Contesto.** Il core deve restare indipendente dall'host (decisione dell'operatore,
+Fase 2): l'integrazione OpenCode deve poter iniettare il modello host senza
+configurazione, ma la CLI deve funzionare da sola (es. contro Loom su NPU via
+endpoint OpenAI-compatible).
+
+**Decisione.** `LlmProvider` è l'unico contratto del core verso il modello:
+`{ name, model?, complete(messages, opts) }`. Due implementazioni di riferimento:
+- `hostProvider(fn)` — l'integrazione avvolge la propria funzione di completamento;
+  zero configurazione, nessun secondo server, nessun SDK nel core;
+- `createOpenAiCompatProvider(cfg)` — endpoint Chat Completions generico
+  (`baseUrl` + `model` + `apiKey` opzionale), `fetch` iniettabile per i test;
+  usato autonomamente dalla CLI tramite `~/.brain/config.json`.
+
+Risoluzione del provider (ordine): esplicito (deps/flag) → config (`openai-compat`)
+→ host (iniettato) → errore con guida operativa. La CLI non accetta `--provider host`
+(il modello host esiste solo dentro l'integrazione): errore con spiegazione.
+
+**Razionale.** Un solo punto di iniezione rende il core testabile con un provider
+finto deterministico (`FakeProvider`) e permette alla stessa logica di riflessione
+di girare sia dentro l'host sia standalone. `fetch` iniettabile evita di mockare
+il modulo globale nei test.
+
+**Conseguenze.** Il core non importa alcun SDK host né legge variabili d'ambiente:
+la risoluzione della `apiKey` (config o env) è responsabilità di chi costruisce il
+provider. Limite accettato: `createOpenAiCompatProvider` copre solo Chat
+Completions; provider con formati diversi (es._responses) richiedono un adapter
+proprio — il contratto `LlmProvider` li accoglie senza modifiche al core.
+
+## D12 — Validate-then-write: l'output del modello non entra mai nel DB senza validazione
+
+**Contesto.** Riflessione e consolidamento producono output non fidati da un LLM.
+L'operatore richiede: "valida sempre l'output del modello prima di scrivere nel
+database".
+
+**Decisione.** Pipeline a tre stadi separati:
+1. **Validazione input** (sessionId, transcript/episodi, seq interi positivi unici):
+   errore prima di aprire run o chiamare il modello;
+2. **Validazione output** (`validateReflectOutput` / `validateConsolidateOutput`):
+   vocabolari controllati per `kind`/`epistemic`, content non vuoto, ref
+   `new:N`/id risolvibili sul DB, relation non vuota, no self-edge, `evidence`
+    limitati ai seq del batch corrente. Tutti gli errori sono aggregati e riportati
+   insieme (non solo il primo);
+3. **Scrittura atomica**: tutte le scritture del pass (memorie, archi, alias,
+   fold, watermark) avvengono in un'unica transazione SQLite. Qualsiasi fallimento
+   a metà → ROLLBACK completo.
+
+Ogni pass è un `run` tracciato (`runs`): aperto prima della chiamata al modello,
+chiuso con `outcome: ok | error` e statistiche. Un run fallito non lascia scritture
+ma resta la traccia dell'accaduto. Gli archi proposti dal modello nascono sempre
+`proposed` (il contratto `createEdge` non accetta status dall'esterno): il modello
+non si auto-certifica — la promozione a `supported` arriva da verifica/esperienza.
+
+**Razionale.** La separazione dei tre stadi rende ogni classe di errore visibile e
+riportabile: input malformato (errore del chiamante), output malformato (errore del
+modello, run `error`, DB intatto), fallimento a metà scrittura (rollback, retry
+pulito). L'atomicità per transazione è la garanzia più forte disponibile con
+`node:sqlite` senza WAL complesso.
+
+**Conseguenze.** Un output parzialmente valido (es. 2 memorie good + 1 bad) viene
+rifiutato interamente: in v1 si preferisce la coerenza a estrarre il buono — il
+retry con prompt corretto è economico. Limite accettato: la validazione structural
+non giudica la qualità semantica dell'output (un contenuto sbagliato ma ben formato
+passa): la qualità epistemica è governata da verifiche (`verifications`) e fold.
+
+## D13 — Consolidamento: watermark incrementale, transazione = idempotenza
+
+**Contesto.** Il consolidamento trasforma episodi incrementali di una fonte
+(sessione) in generalizzazioni (`knowledge`). Deve essere idempotente,
+incrementale e recuperabile dopo un'interruzione (richiesta dell'operatore).
+
+**Decisione.** Ogni fonte (`sources.session_id`) ha un `watermark`: l'ultimo seq
+elaborato. Il pass:
+1. carica gli episodi con `seq > watermark` (ordinati per seq); se nessuno →
+   esito `noop` **senza** aprire run e **senza** chiamare il modello;
+2. dà in contesto le conoscenze già consolidate della fonte (tag
+   `source:<sessionId>`, attive) per evitare duplicati e proporre fold;
+3. scrive in un'unica transazione: un'esperienza `observed` per episodio
+   (tag `source:<sessionId>` + `seq:<n>`), le conoscenze generalizzate (tag
+   `knowledge` + `source:<sessionId>`, provenienza con i refs `evidence`),
+   eventuali fold via `supersede()` (reversibile: la conoscenza sostituita resta
+   leggibile per lineage), e l'aggiornamento del watermark.
+
+**Idempotenza/ripresa.** La transazione comprende anche il watermark: un
+interruzione a metà → ROLLBACK → watermark invariato → il retry rielabora lo
+stesso incremento da zero, senza duplicati. Testato con un errore iniezione
+(supersede self-reference) e ripresa con risposta corretta.
+
+**Razionale.** Watermark + transazione danno le tre proprietà con una sola
+meccanica (nessuna tabella di "episodi processati" da sincronizzare). Il `noop`
+senza chiamata al modello rende la riesecuzione a costo zero.
+
+**Conseguenze.** Limite noto: il contesto di conoscenze è scoped alla sola fonte
+(`source:<sessionId>`): generalizzazioni cross-fonte richiedono un pass separato
+(non in v1). Gli episodi sono dati in input dal chiamante (CLI: file JSON/JSONL);
+l' indexing delle sessioni host è responsabilità dell'integrazione (Fase 3).
