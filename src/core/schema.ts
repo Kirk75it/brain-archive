@@ -1,0 +1,203 @@
+/**
+ * brain-archive — schema e migrazioni SQLite.
+ *
+ * Contratto adottato dal kernel di billion-context (vedi docs/spike-kernel-reuse.md):
+ * - id mai riutilizzati (contatore monotono per prefisso, `allocateId`)
+ * - fold = mark inattivo + arco `supersedes`, mai cancellazione fisica
+ * - provenienza su ogni scrittura (JSON `{sessionId, sourceRefs[], mode, provider, runId, capturedAt}`)
+ *
+ * Storage: single-file SQLite via `node:sqlite` (zero dipendenze runtime), FTS5
+ * per i seed di retrieval. I tag (`project`, `repo`, `domain`, `tags`) sono filtri,
+ * non confini: nessuna partizione fisica per progetto/dominio.
+ */
+import { DatabaseSync } from "node:sqlite";
+
+export type BrainDb = DatabaseSync;
+
+/** Versione massima conosciuta dello schema (ultima migrazione applicata). */
+export const SCHEMA_VERSION = 1;
+
+interface Migration {
+  version: number;
+  up: (db: DatabaseSync) => void;
+}
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE memories (
+          id          TEXT PRIMARY KEY,            -- mN, mai riutilizzato
+          kind        TEXT NOT NULL CHECK (kind IN
+                      ('experience','knowledge','outcome','error','procedure','preference')),
+          status      TEXT NOT NULL DEFAULT 'candidate' CHECK (status IN
+                      ('candidate','confirmed','refuted','superseded','merged')),
+          content     TEXT NOT NULL,
+          project     TEXT,                        -- tag: nome progetto (filtro, non confine)
+          repo        TEXT,                        -- tag: repository
+          domain      TEXT,                        -- estensibile: eventuale partizione futura
+          tags        TEXT NOT NULL DEFAULT '[]',  -- JSON array di tag liberi
+          provenance  TEXT NOT NULL,               -- JSON {sessionId, sourceRefs[], mode, provider, runId, capturedAt}
+          created_at  INTEGER NOT NULL,
+          updated_at  INTEGER NOT NULL
+        );
+
+        CREATE TABLE edges (
+          id          TEXT PRIMARY KEY,            -- eN, mai riutilizzato
+          from_id     TEXT NOT NULL REFERENCES memories(id),
+          to_id       TEXT NOT NULL REFERENCES memories(id),
+          relation    TEXT NOT NULL,               -- etichetta libera; vocabolario suggerito in docs/plan.md
+          status      TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN
+                      ('proposed','supported','rejected','retracted')),
+          provenance  TEXT NOT NULL,               -- JSON, stessa forma di memories.provenance
+          created_at  INTEGER NOT NULL,
+          UNIQUE (from_id, to_id, relation)
+        );
+
+        CREATE TABLE aliases (
+          id          TEXT PRIMARY KEY,            -- aN
+          text        TEXT NOT NULL,               -- nome, concetto, soprannome
+          memory_id   TEXT NOT NULL REFERENCES memories(id),
+          created_at  INTEGER NOT NULL
+        );
+
+        CREATE TABLE verifications (
+          id          TEXT PRIMARY KEY,            -- vN
+          memory_id   TEXT NOT NULL REFERENCES memories(id),
+          verdict     TEXT NOT NULL CHECK (verdict IN ('confirm','refute','update')),
+          source_refs TEXT NOT NULL,               -- JSON array di ref evento (sessione + messaggi)
+          run_id      TEXT,                        -- run che l'ha prodotta, se da pass automatico
+          created_at  INTEGER NOT NULL
+        );
+
+        CREATE TABLE sources (
+          id                TEXT PRIMARY KEY,      -- sN
+          session_id        TEXT NOT NULL UNIQUE,
+          kind              TEXT NOT NULL,         -- 'session' (estendibile)
+          watermark         INTEGER NOT NULL DEFAULT 0,  -- ultimo ref/seq elaborato
+          last_processed_at INTEGER
+        );
+
+        CREATE TABLE runs (
+          id          TEXT PRIMARY KEY,            -- rN
+          mode        TEXT NOT NULL CHECK (mode IN ('auto','manual')),
+          provider    TEXT NOT NULL,               -- 'host' | nome provider configurato
+          model       TEXT,
+          started_at  INTEGER NOT NULL,
+          ended_at    INTEGER,
+          outcome     TEXT CHECK (outcome IN ('ok','error','partial')),
+          stats       TEXT                         -- JSON {memoriesCreated, edgesProposed, ...}
+        );
+
+        CREATE INDEX idx_memories_status  ON memories(status);
+        CREATE INDEX idx_memories_project ON memories(project);
+        CREATE INDEX idx_edges_from       ON edges(from_id);
+        CREATE INDEX idx_edges_to         ON edges(to_id);
+        CREATE INDEX idx_aliases_memory   ON aliases(memory_id);
+        CREATE INDEX idx_verifications_memory ON verifications(memory_id);
+
+        -- FTS5 (external content): seed di retrieval su contenuto e alias.
+        -- remove_diacritics 2: il folding degli accenti aiuta testo italiano.
+        CREATE VIRTUAL TABLE memories_fts USING fts5(
+          content, content='memories', content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE VIRTUAL TABLE aliases_fts USING fts5(
+          text, content='aliases', content_rowid='rowid',
+          tokenize='unicode61 remove_diacritics 2'
+        );
+
+        CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+          INSERT INTO memories_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+        CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+          INSERT INTO memories_fts(memories_fts, rowid, content)
+            VALUES ('delete', old.rowid, old.content);
+        END;
+        CREATE TRIGGER memories_au AFTER UPDATE OF content ON memories BEGIN
+          INSERT INTO memories_fts(memories_fts, rowid, content)
+            VALUES ('delete', old.rowid, old.content);
+          INSERT INTO memories_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+
+        CREATE TRIGGER aliases_ai AFTER INSERT ON aliases BEGIN
+          INSERT INTO aliases_fts(rowid, text) VALUES (new.rowid, new.text);
+        END;
+        CREATE TRIGGER aliases_ad AFTER DELETE ON aliases BEGIN
+          INSERT INTO aliases_fts(aliases_fts, rowid, text)
+            VALUES ('delete', old.rowid, old.text);
+        END;
+        CREATE TRIGGER aliases_au AFTER UPDATE OF text ON aliases BEGIN
+          INSERT INTO aliases_fts(aliases_fts, rowid, text)
+            VALUES ('delete', old.rowid, old.text);
+          INSERT INTO aliases_fts(rowid, text) VALUES (new.rowid, new.text);
+        END;
+      `);
+    },
+  },
+];
+
+/**
+ * Applica le migrazioni non ancora eseguite, una per transazione, registrando la
+ * versione in `meta.schema_version`. Idempotente: rieseguito su DB aggiornato non
+ * fa nulla. Ritorna la versione risultante.
+ */
+export function migrate(db: BrainDb): number {
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`);
+  const row = db
+    .prepare(`SELECT value FROM meta WHERE key = 'schema_version'`)
+    .get() as { value: string } | undefined;
+  const current = row ? Number(row.value) : 0;
+  for (const m of MIGRATIONS) {
+    if (m.version <= current) continue;
+    db.exec("BEGIN");
+    try {
+      m.up(db);
+      db
+        .prepare(
+          `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        )
+        .run(String(m.version));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  return SCHEMA_VERSION;
+}
+
+/**
+ * Apre (e migra) il DB del brain. `":memory:"` per test; percorso file per uso
+ * reale (WAL attivo sui file).
+ */
+export function openBrain(path: string = ":memory:"): BrainDb {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA foreign_keys = ON");
+  if (path !== ":memory:") {
+    db.exec("PRAGMA journal_mode = WAL");
+  }
+  migrate(db);
+  return db;
+}
+
+/**
+ * Alloca un id monotono del dato prefisso (`m`, `e`, `a`, `v`, `s`, `r`).
+ * Gli id non vengono mai riutilizzati: il contatore sola avanzare e le righe non
+ * si cancellano fisicamente (contratto fold-once).
+ */
+export function allocateId(db: BrainDb, prefix: string): string {
+  const row = db
+    .prepare(
+      `INSERT INTO meta (key, value) VALUES (?, '1')
+       ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
+       RETURNING value`,
+    )
+    .get(`seq:${prefix}`) as { value: string };
+  return `${prefix}${row.value}`;
+}
