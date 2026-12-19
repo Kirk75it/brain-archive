@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { openBrain, type BrainDb } from "../src/core/schema.ts";
 import { captureContent } from "../src/core/acquisition.ts";
 import { getReflectCheckpoint } from "../src/core/reflect.ts";
-import { listMemories } from "../src/core/memories.ts";
+import { createMemory, listMemories } from "../src/core/memories.ts";
 import { listRuns } from "../src/core/runs.ts";
 import { createReflectTrigger } from "../src/plugin/reflect-trigger.ts";
-import { FakeProvider } from "./helpers.ts";
+import { FakeProvider, prov } from "./helpers.ts";
 import type { LlmProvider } from "../src/core/provider.ts";
 
 const reflectJson = (content: string) =>
@@ -316,4 +316,66 @@ test("trigger: acquisitions=false → gli estratti restano pending", async () =>
   assert.ok(!prompt.includes("contenuto da non assimilare"));
   const cp = getReflectCheckpoint(db, "sA");
   assert.equal(cp.acquisitionSeq, 0, "senza assimilazione il seq resta dov'era");
+});
+
+/** Estrae la sezione del prompt che inizia con `startHeader` e finisce con `endHeader`. */
+function sectionBetween(text: string, startHeader: string, endHeader: string): string {
+  const start = text.indexOf(startHeader);
+  if (start < 0) return "";
+  const rest = text.slice(start);
+  const end = rest.indexOf(endHeader, startHeader.length);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+test("trigger: sessione lunga multi-argomento — retrieval sulla finestra recente (ESP32), non sul topic iniziale", async () => {
+  const s = setup({ script: [reflectJson("configurazione ESP32 registrata")] });
+  const { db } = s;
+  createMemory(db, {
+    kind: "knowledge",
+    content: "ESP32: la UART0 è la console di log; uart_init configura 115200 baud",
+    provenance: prov(),
+  });
+  createMemory(db, {
+    kind: "knowledge",
+    content: "La carbonara classica usa guanciale, pecorino romano e uova",
+    provenance: prov(),
+  });
+  // 23 messaggi significativi: la sessione apre con la pasta, poi 19 passi,
+  // alla fine il lavoro ESP32. contextMessages default 20 → finestra = ultimi 20.
+  const messages: unknown[] = [
+    { type: "user", text: "parliamo di ricette di pasta" },
+    { type: "assistant", content: [{ type: "text", text: "La carbonara richiede guanciale e pecorino." }] },
+  ];
+  for (let i = 0; i < 19; i += 1) {
+    messages.push({ type: "assistant", content: [{ type: "text", text: `passo ${i} completato` }] });
+  }
+  messages.push({ type: "user", text: "configura l'ESP32 per il progetto" });
+  messages.push({
+    type: "assistant",
+    content: [
+      { type: "text", text: "Leggo la HAL." },
+      { type: "tool", name: "read", state: { status: "completed" } },
+    ],
+  });
+  s.contexts["sA"] = messages;
+  captureContent(db, {
+    sessionId: "sA",
+    toolName: "read",
+    sourceKind: "file",
+    sourceRef: "docs/esp32-hal.md",
+    content: "ESP32 HAL: uart_init(pin_tx, pin_rx, baud) configura la console di log",
+  });
+  await s.trigger.onIdle("sA");
+
+  const prompt = (s.provider as FakeProvider).calls[0]![1]!.content;
+  // La conoscenza ESP32 (attività recente) è recuperata e presentata…
+  const related = sectionBetween(prompt, "Conoscenze correlate", "Contenuti acquisiti");
+  assert.ok(related.includes("UART0"), "la conoscenza ESP32 è nel retrieval associativo");
+  // …non il topic iniziale: la sezione di retrieval non contiene la conoscenza
+  // carbonara (pur stando nel db e nel contesto «Memorie recenti»).
+  assert.ok(!related.includes("carbonara"));
+  assert.ok(!related.includes("guanciale"));
+  // L'estratto acquisito della finestra è nel prompt come materia da assimilare.
+  assert.ok(prompt.includes("docs/esp32-hal.md"));
+  assert.ok(s.logs.some((l) => l.includes("memorie recuperate")));
 });

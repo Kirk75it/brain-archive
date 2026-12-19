@@ -116,6 +116,11 @@ export function flattenWindow(
  * e limitati a `maxChars`. I messaggi utente portano intenti e concetti; il
  * testo assistant è esito (sarà riflessato), non query. `null` se la sessione
  * non ha ancora messaggi utente.
+ *
+ * Legacy: usa l'INTERA sessione. Il pass di riflessione usa
+ * `buildReflectQueryForWindow` (finestra recente + fonti degli estratti
+ * pending): il transcript iniziale non deve dominare il retrieval di sessioni
+ * lunghe che cambiano argomento.
  */
 export function buildReflectQuery(
   messages: readonly unknown[],
@@ -134,6 +139,101 @@ export function buildReflectQuery(
   if (parts.length === 0) return null;
   const joined = parts.join("\n");
   return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
+}
+
+export interface ReflectQueryWindowInput {
+  messages: readonly unknown[];
+  /** Indice del primo messaggio significativo della finestra (semantica `flattenWindow`). */
+  fromSignificant: number;
+  /** Riferimenti delle fonti degli estratti pending (file/skill/URL): contenuti documentali dello stesso intervallo. */
+  acquisitionRefs?: readonly (string | null | undefined)[] | null;
+  maxChars?: number;
+}
+
+/**
+ * Query di retrieval per la riflessione incrementale (fix criticità 2).
+ *
+ * Priorità: (a) testi utente della NUOVA finestra da consolidare — ciò su cui
+ * il pass sta riflettendo davvero; (b) riferimenti alle fonti dei contenuti
+ * acquisiti nello stesso intervallo (estratti pending); (c) contesto precedente
+ * limitato SOLO come fallback: se la finestra non ha testo utente e non ci sono
+ * fonti, gli ultimi messaggi utente che stanno nel budget.
+ *
+ * Con testo di finestra il contesto precedente NON viene aggiunto: il modello
+ * lo vede comunque nel transcript (coda di contesto); la query serve al
+ * retrieval, non alla narrazione. L'inizio della sessione non deve dominare
+ * sessioni lunghe cambiate di argomento più volte.
+ */
+export function buildReflectQueryForWindow(input: ReflectQueryWindowInput): string | null {
+  const maxChars = input.maxChars ?? DEFAULT_QUERY_MAX_CHARS;
+  const windowTexts: string[] = [];
+  const tailTexts: string[] = [];
+  let seen = 0;
+  for (const msg of input.messages) {
+    if (!isRecord(msg)) continue;
+    const type = msg["type"];
+    if (type === "user") {
+      const text = str(msg["text"]);
+      if (!text) continue;
+      (seen >= input.fromSignificant ? windowTexts : tailTexts).push(text);
+      seen += 1;
+      continue;
+    }
+    if (type === "assistant") {
+      // Regola di significatività identica a `flattenWindow`: assistant con
+      // parte text non vuota o parte tool.
+      const content = msg["content"];
+      if (!Array.isArray(content)) continue;
+      let significant = false;
+      for (const part of content) {
+        if (!isRecord(part)) continue;
+        const partType = part["type"];
+        if (partType === "tool" || (partType === "text" && str(part["text"]) != null)) {
+          significant = true;
+          break;
+        }
+      }
+      if (significant) seen += 1;
+    }
+  }
+
+  const refs = [
+    ...new Set(
+      (input.acquisitionRefs ?? [])
+        .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+        .map((r) => r.trim()),
+    ),
+  ];
+  const refsLine = refs.length > 0 ? `Fonti consultate: ${refs.join(", ")}` : "";
+  const windowJoined = windowTexts.join("\n");
+
+  if (windowJoined || refsLine) {
+    // Le fonti sono corte ad alto segnale: budget riservato per prime. La
+    // finestra prende il resto; se supera il budget tiene la porzione più
+    // recente (il recente conta).
+    let budget = maxChars;
+    let refsPart = "";
+    if (refsLine) {
+      refsPart = refsLine.length > budget ? refsLine.slice(0, budget) : refsLine;
+      budget -= refsPart.length + 1;
+    }
+    let windowPart = "";
+    if (windowJoined && budget > 0) {
+      windowPart = windowJoined.length > budget ? windowJoined.slice(-budget) : windowJoined;
+    }
+    const sections = [windowPart, refsPart].filter((part) => part.length > 0);
+    return sections.length > 0 ? sections.join("\n") : null;
+  }
+
+  // Fallback: contesto precedente limitato (messaggi utente recenti che stanno
+  // nel budget, dal più recente).
+  let tail = "";
+  for (const text of [...tailTexts].reverse()) {
+    const candidate = tail ? `${text}\n${tail}` : text;
+    if (candidate.length > maxChars) break;
+    tail = candidate;
+  }
+  return tail || null;
 }
 
 /**

@@ -21,19 +21,21 @@
  * - solo il contenuto nuovo del transcript (più una coda di contesto recente,
  *   `contextMessages` messaggi significativi precedenti);
  * - il sottografo associativo recuperato con FTS5+grafo dalla query della
- *   sessione (anche conoscenze vecchie o di altri progetti — il progetto è
- *   boost soft, mai esclusione);
+ *   finestra recente + le fonti degli estratti pending (criticità 2: il
+ *   transcript iniziale non domina il retrieval; anche conoscenze vecchie o di
+ *   altri progetti — il progetto è boost soft, mai esclusione);
  * - gli estratti acquisiti dai tool non ancora assimilati (`acquisitions`).
  *
  * Logica pura: db, provider, clock e lettura contesto sono iniettabili.
  */
 import {
   getReflectCheckpoint,
+  listPendingAcquisitions,
   reflect,
   type BrainDb,
   type LlmProvider,
 } from "../core/index.ts";
-import { buildReflectQuery, flattenWindow } from "./transcript.ts";
+import { buildReflectQueryForWindow, flattenWindow } from "./transcript.ts";
 
 export interface ReflectTriggerDeps {
   db: BrainDb;
@@ -119,7 +121,22 @@ export function createReflectTrigger(deps: ReflectTriggerDeps): ReflectTrigger {
       const { transcript } = flattenWindow(messages, from);
       if (!transcript.trim()) return;
 
-      const query = buildReflectQuery(messages);
+      // Query di retrieval (criticità 2): primarily la finestra nuova + le
+      // fonti degli estratti pending (contenuti documentali dello stesso
+      // intervallo); contesto precedente limitato solo come fallback.
+      // L'inizio della sessione non deve dominare il retrieval di sessioni
+      // lunghe cambiate di argomento.
+      const acquisitionRefs =
+        deps.acquisitions !== false
+          ? listPendingAcquisitions(deps.db, sessionID, 0).flatMap((a) =>
+              a.sources.length > 0 ? a.sources.map((s) => s.sourceRef) : [a.sourceRef],
+            )
+          : [];
+      const query = buildReflectQueryForWindow({
+        messages,
+        fromSignificant: from,
+        acquisitionRefs,
+      });
 
       // Il throttle vale anche in caso di fallimento: si riprova al prossimo
       // idle oltre la finestra, mai a ripetizione su un provider rotto.

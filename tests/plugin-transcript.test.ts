@@ -4,6 +4,7 @@ import {
   DEFAULT_QUERY_MAX_CHARS,
   MAX_TRANSCRIPT_CHARS,
   buildReflectQuery,
+  buildReflectQueryForWindow,
   extractFirstUserText,
   flattenTranscript,
   flattenWindow,
@@ -175,4 +176,58 @@ test("extractFirstUserText: nessun utente utile → null", () => {
     extractFirstUserText([{ role: "user", content: [{ type: "text", text: "  " }] }]),
     null,
   );
+});
+
+test("buildReflectQueryForWindow: la finestra domina, il topic iniziale non inquina", () => {
+  const messages = [
+    { type: "user", text: "parliamo di ricette di pasta" }, // sig 0
+    { type: "assistant", content: [{ type: "text", text: "la carbonara usa guanciale" }] }, // sig 1
+    { type: "assistant", content: [] }, // non significativo
+    { type: "user", text: "configura l'ESP32 per il progetto" }, // sig 2
+  ];
+  const query = buildReflectQueryForWindow({ messages, fromSignificant: 2 });
+  assert.ok(query);
+  assert.ok(query.includes("configura l'ESP32 per il progetto"));
+  assert.ok(!query.includes("pasta"), "il vecchio topic non entra nella query");
+  assert.ok(!query.includes("carbonara"));
+});
+
+test("buildReflectQueryForWindow: fonti degli estratti pending incluse (dedup)", () => {
+  const messages = [{ type: "user", text: "sistema la HAL" }];
+  const query = buildReflectQueryForWindow({
+    messages,
+    fromSignificant: 0,
+    acquisitionRefs: ["docs/esp32-hal.md", "docs/esp32-hal.md", "  ", "https://x.dev/y"],
+  });
+  assert.ok(query);
+  assert.ok(query.includes("Fonti consultate: docs/esp32-hal.md, https://x.dev/y"));
+  assert.ok(query.includes("sistema la HAL"));
+});
+
+test("buildReflectQueryForWindow: finestra senza testo utente → fallback coda precedente", () => {
+  const messages = [
+    { type: "user", text: "vecchio 1" },
+    { type: "user", text: "vecchio 2" },
+    { type: "assistant", content: [{ type: "text", text: "esito" }] }, // sig 2
+  ];
+  // fromSignificant=3: la finestra non ha testo utente → fallback sulla coda.
+  const query = buildReflectQueryForWindow({ messages, fromSignificant: 3 });
+  assert.equal(query, "vecchio 1\nvecchio 2");
+});
+
+test("buildReflectQueryForWindow: niente utente e niente fonti → null; cap a maxChars", () => {
+  assert.equal(buildReflectQueryForWindow({ messages: [], fromSignificant: 0 }), null);
+  assert.equal(
+    buildReflectQueryForWindow({
+      messages: [{ type: "assistant", content: [] }],
+      fromSignificant: 0,
+    }),
+    null,
+  );
+  const query = buildReflectQueryForWindow({
+    messages: [{ type: "user", text: "x".repeat(50) }],
+    fromSignificant: 0,
+    maxChars: 30,
+  });
+  assert.equal(query, "x".repeat(30), "oltre il budget resta la porzione più recente");
 });

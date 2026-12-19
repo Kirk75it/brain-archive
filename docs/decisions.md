@@ -528,3 +528,33 @@ resistente ai riavvii, e permette la ripresa esatta dei batch (D18).
 marker aggregato di ispezione, lo stato per-sessione è derivato. Il backfill
 approssima l'assimilazione pre-v5 col watermark: le righe sources non hanno la
 storia esatta di quando sono state riflettute.
+
+## D20 — Query di retrieval sulla finestra recente, non sul transcript iniziale
+
+**Problema.** `buildReflectQuery` concatenava i messaggi utente dall'INIZIO
+della sessione (troncati a 2000 caratteri): su sessioni lunghe cambiate di
+argomento più volte il retrieval era dominato dai primi messaggi — una
+riflessione sull'attività recente (es. lavoro su ESP32) non recuperava le
+conoscenze corrispondenti se la sessione era iniziata su un altro topic.
+
+**Correzione.** `buildReflectQueryForWindow` assembla la query con priorità:
+(a) testi utente della NUOVA finestra da consolidare (la stessa che
+`flattenWindow` manda nel prompt); (b) riferimenti alle fonti degli estratti
+pending (`acquired_source`): i contenuti documentali dello stesso intervallo;
+(c) contesto precedente limitato SOLO come fallback — se la finestra non ha
+testo utente e non ci sono fonti, gli ultimi messaggi utente che stanno nel
+budget. Con testo di finestra il contesto precedente non viene aggiunto: il
+modello lo vede comunque nel transcript (coda di contesto) e la query serve al
+retrieval, non alla narrazione. FTS5+BFS invariati (nessun embedding):
+`buildMatch` OR-joina finestra e fonti in un unico set di recall.
+
+**Razionale.** Il rumore del retrieval cresce con l'attività nuova, non con la
+durata della sessione — stesso principio della finestra incrementale di D17.
+L'inizio della sessione non è «il topic della sessione»: è il messaggio più
+vecchio.
+
+**Conseguenze.** Se la finestra ha solo messaggi non-utente (assistant-only),
+la query ricade sulla coda precedente: retrieval più debole ma non nullo. I
+token corti («l», «il») restano rumorosi — comportamento preesistente di
+`buildMatch`, non affrontato qui. `buildReflectQuery` (sessione intera) resta
+esportato per chiamate dirette.
