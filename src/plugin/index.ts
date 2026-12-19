@@ -86,6 +86,7 @@ export async function wireBrain(
       db,
       tools: options.captureTools,
       maxChars: options.captureMaxChars,
+      categories: options.captureCategories,
       log: defaultLog,
     });
     const capReg = await ctx.tool.hook("execute.after", (input) => {

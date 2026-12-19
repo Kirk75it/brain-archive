@@ -7,7 +7,11 @@
  * un default silenzioso.
  */
 import { defaultDbPath, expandHome, loadConfig, type BrainConfig } from "../core/index.ts";
-import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_CAPTURE_TOOLS } from "./capture.ts";
+import {
+  DEFAULT_CAPTURE_MAX_CHARS,
+  type CaptureCategory,
+  type CategoryConfig,
+} from "./capture.ts";
 
 /** Chiavi che il plugin legge da `ctx.options` (PluginOptions è un record libero). */
 export interface BrainPluginOptions {
@@ -23,10 +27,19 @@ export interface BrainPluginOptions {
   project?: string;
   /** Acquisizione selettiva dei contenuti dei tool (default true, D16). */
   autoCapture?: boolean;
-  /** Allowlist dei tool documentali da catturare (default: read, skill, webfetch, fetch). */
+  /**
+   * Allowlist ESPLICITA dei tool da catturare. Omessa → governano le
+   * categorie di `captureCategories` (default: read, skill, webfetch, fetch).
+   */
   captureTools?: string[];
   /** Limite di caratteri per estratto acquisito (default 4000). */
   captureMaxChars?: number;
+  /**
+   * Configurazione per categoria di acquisizione (D21): `enabled`, `maxChars`,
+   * `tools` per ciascuna delle categorie note (file-read, document-search,
+   * documentation, command-exec, file-modify), in merge coi default.
+   */
+  captureCategories?: Partial<Record<CaptureCategory, CategoryConfig>>;
   /** Retrieval associativo prima della riflessione: seed FTS massimi (default 8). */
   reflectMaxSeeds?: number;
   /** Retrieval associativo: profondità BFS sugli archi (default 2). */
@@ -44,8 +57,11 @@ export interface ResolvedOptions {
   /** `null` → chi risolve usa il progetto host (ctx.location). */
   project: string | null;
   autoCapture: boolean;
-  captureTools: string[];
+  /** `null` → nessuna allowlist esplicita: governano le categorie (D21). */
+  captureTools: string[] | null;
   captureMaxChars: number;
+  /** Subset validato di `captureCategories` (solo le chiavi passate dall'utente). */
+  captureCategories: Partial<Record<CaptureCategory, CategoryConfig>>;
   reflectMaxSeeds: number;
   reflectMaxHops: number;
   reflectBudgetTokens: number;
@@ -112,6 +128,68 @@ function requireStringArray(value: unknown, key: string): string[] | undefined {
   return value as string[];
 }
 
+const CAPTURE_CATEGORY_KEYS = [
+  "file-read",
+  "document-search",
+  "documentation",
+  "command-exec",
+  "file-modify",
+] as const;
+
+/**
+ * Valida `captureCategories` (D21): oggetto con chiavi ⊆ categorie note e,
+ * per ciascuna, `enabled` booleano, `maxChars` intero > 0, `tools` array di
+ * stringhe non vuote. Ritorna il subset passato (il merge coi default vive in
+ * `resolveCategories`). Mai default silenziosi: chiavi o campi malformati
+ * producono errori espliciti.
+ */
+function requireCaptureCategories(
+  value: unknown,
+): Partial<Record<CaptureCategory, CategoryConfig>> {
+  if (value === undefined) return {};
+  if (value == null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("brain-archive: options.captureCategories deve essere un oggetto");
+  }
+  const out: Partial<Record<CaptureCategory, CategoryConfig>> = {};
+  for (const [key, cfg] of Object.entries(value as Record<string, unknown>)) {
+    if (!(CAPTURE_CATEGORY_KEYS as readonly string[]).includes(key)) {
+      throw new Error(
+        `brain-archive: options.captureCategories.${key} non è una categoria nota ` +
+          `(${CAPTURE_CATEGORY_KEYS.join(", ")})`,
+      );
+    }
+    if (cfg == null || typeof cfg !== "object" || Array.isArray(cfg)) {
+      throw new Error(`brain-archive: options.captureCategories.${key} deve essere un oggetto`);
+    }
+    const c = cfg as Record<string, unknown>;
+    const resolved: CategoryConfig = {};
+    if (c["enabled"] !== undefined) {
+      if (typeof c["enabled"] !== "boolean") {
+        throw new Error(`brain-archive: options.captureCategories.${key}.enabled deve essere un booleano`);
+      }
+      resolved.enabled = c["enabled"];
+    }
+    if (c["maxChars"] !== undefined) {
+      if (typeof c["maxChars"] !== "number" || !Number.isInteger(c["maxChars"]) || c["maxChars"] <= 0) {
+        throw new Error(
+          `brain-archive: options.captureCategories.${key}.maxChars deve essere un intero > 0`,
+        );
+      }
+      resolved.maxChars = c["maxChars"];
+    }
+    if (c["tools"] !== undefined) {
+      if (!Array.isArray(c["tools"]) || c["tools"].some((v) => typeof v !== "string" || !v.trim())) {
+        throw new Error(
+          `brain-archive: options.captureCategories.${key}.tools deve essere un array di stringhe non vuote`,
+        );
+      }
+      resolved.tools = c["tools"] as string[];
+    }
+    out[key as CaptureCategory] = resolved;
+  }
+  return out;
+}
+
 /**
  * Risolve le opzioni effettive del plugin. `raw` = opzioni del plugin
  * (default `{}`), `config` = `~/.brain/config.json` già caricato (default:
@@ -139,12 +217,11 @@ export function resolveOptions(
       DEFAULT_REFLECT_THROTTLE_MS,
     project: requireString(raw.project, "options.project") ?? null,
     autoCapture: requireBool(raw.autoCapture, "options.autoCapture") ?? true,
-    captureTools: requireStringArray(raw.captureTools, "options.captureTools") ?? [
-      ...DEFAULT_CAPTURE_TOOLS,
-    ],
+    captureTools: requireStringArray(raw.captureTools, "options.captureTools") ?? null,
     captureMaxChars:
       requirePositiveInteger(raw.captureMaxChars, "options.captureMaxChars") ??
       DEFAULT_CAPTURE_MAX_CHARS,
+    captureCategories: requireCaptureCategories(raw.captureCategories),
     reflectMaxSeeds:
       requirePositiveInteger(raw.reflectMaxSeeds, "options.reflectMaxSeeds") ??
       DEFAULT_REFLECT_MAX_SEEDS,

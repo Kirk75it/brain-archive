@@ -558,3 +558,39 @@ la query ricade sulla coda precedente: retrieval più debole ma non nullo. I
 token corti («l», «il») restano rumorosi — comportamento preesistente di
 `buildMatch`, non affrontato qui. `buildReflectQuery` (sessione intera) resta
 esportato per chiamate dirette.
+
+## D21 — Acquisizione a categorie: configurazione esplicita, nessuna cattura silenziosa
+
+**Problema.** `captureTools` accettava nomi di tool arbitrari ma
+`planCapture` riconosceva solo tool hardcodati (`read`, `skill`, `webfetch`,
+`fetch`): un nome custom passava l'allowlist e poi svaniva in silenzio. La
+configurazione non dichiarava *quali kinds di operazione* siano acquisibili.
+
+**Correzione.** Acquisizione a categorie (`captureCategories`):
+- `file-read` (attiva: `read`), `documentation` (attiva: `webfetch`, `fetch`,
+  `skill`), `document-search` (disattiva: `grep`, `glob`, limite 2000),
+  `command-exec` (disattiva: `bash`, limite 2000), `file-modify` (attiva:
+  `edit`, `write` — nessun contenuto, solo marker di apply);
+- ogni categoria dichiara `enabled`/`maxChars`/`tools` (override espliciti);
+  `captureMaxChars` globale alimenta le categorie senza limite proprio;
+- `captureTools` diventa un'allowlist ESPLICITA che restringe la cattura dei
+  contenuti (default: nessuna → governano le categorie); un tool nell'allowlist
+  che nessuna categoria mappa viene segnalato UNA volta nel log (niente più
+  svanire silenziosi);
+- i marker di apply (`file-modify`) sono governati dalla categoria, non
+  dall'allowlist dei contenuti;
+- `planCapture` (legacy) resta invariato; la logica nuova vive in
+  `planCaptureForTool`/`resolveCategories`.
+
+**Razionale.** Non si acquisisce automaticamente tutto ciò che restituisce un
+tool: risultati di ricerca e output di comandi sono rumorosi e raramente
+materia documentale — sono opt-in esplicito. I tool custom diventano utilizzabili
+dichiarandoli in una categoria (niente hardcode nascosti) e le incoerenze di
+configurazione producono un segnale esplicito.
+
+**Conseguenze.** Il default di `captureTools` cambia da `[read, skill,
+webfetch, fetch]` a `null`: l'insieme dei tool catturati di default è
+invariato (quelli delle categorie attive), ma la semantica passa da
+«allowlist» a «restringimento». L'override `tools` di una categoria
+SOSTITUISCE il default (non è un'unione). Filtri segreti, dedup globale e
+limiti per categoria restano invariati.

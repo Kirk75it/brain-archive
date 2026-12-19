@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultDbPath, expandHome } from "../src/core/index.ts";
-import { DEFAULT_CAPTURE_TOOLS } from "../src/plugin/capture.ts";
 import {
   DEFAULT_BUDGET_TOKENS,
   DEFAULT_REFLECT_MAX_HOPS,
@@ -50,17 +49,81 @@ test("resolveOptions: reflectThrottleMs 0 è ammesso (mai throttling)", () => {
   assert.equal(resolveOptions({ reflectThrottleMs: 0 }, {}).reflectThrottleMs, 0);
 });
 
-test("resolveOptions: default di acquisizione e retrieval (D16/D17)", () => {
+test("resolveOptions: default di acquisizione e retrieval (D16/D17/D21)", () => {
   const opts = resolveOptions({}, {});
   assert.equal(opts.autoCapture, true);
-  assert.deepEqual(opts.captureTools, [...DEFAULT_CAPTURE_TOOLS]);
-  assert.deepEqual(opts.captureTools, ["read", "skill", "webfetch", "fetch"]);
+  assert.equal(
+    opts.captureTools,
+    null,
+    "senza allowlist esplicita governano le categorie (D21)",
+  );
+  assert.deepEqual(opts.captureCategories, {});
   assert.equal(opts.captureMaxChars, 4000);
   assert.equal(opts.reflectMaxSeeds, DEFAULT_REFLECT_MAX_SEEDS);
   assert.equal(opts.reflectMaxSeeds, 8);
   assert.equal(opts.reflectMaxHops, DEFAULT_REFLECT_MAX_HOPS);
   assert.equal(opts.reflectMaxHops, 2);
   assert.equal(opts.reflectBudgetTokens, DEFAULT_BUDGET_TOKENS);
+});
+
+test("resolveOptions: captureCategories valida e passa il subset utente (D21)", () => {
+  const opts = resolveOptions(
+    {
+      captureCategories: {
+        "document-search": { enabled: true, maxChars: 1200, tools: ["grep"] },
+        "command-exec": { enabled: false },
+      },
+    },
+    {},
+  );
+  assert.deepEqual(opts.captureCategories, {
+    "document-search": { enabled: true, maxChars: 1200, tools: ["grep"] },
+    "command-exec": { enabled: false },
+  });
+});
+
+test("resolveOptions: errori espliciti su captureCategories (mai default silenziosi)", () => {
+  const bad = (value: unknown) => value as unknown as BrainPluginOptions;
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: "x" }), {}),
+    /options\.captureCategories deve essere un oggetto/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: [] }), {}),
+    /options\.captureCategories deve essere un oggetto/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { everything: {} } }), {}),
+    /options\.captureCategories\.everything non è una categoria nota \(file-read, document-search, documentation, command-exec, file-modify\)/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { read: {} } }), {}),
+    /non è una categoria nota/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: "x" } }), {}),
+    /options\.captureCategories\.documentation deve essere un oggetto/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: { enabled: "sì" } } }), {}),
+    /options\.captureCategories\.documentation\.enabled deve essere un booleano/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: { maxChars: 0 } } }), {}),
+    /options\.captureCategories\.documentation\.maxChars deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: { maxChars: 1.5 } } }), {}),
+    /options\.captureCategories\.documentation\.maxChars deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: { tools: "read" } } }), {}),
+    /options\.captureCategories\.documentation\.tools deve essere un array di stringhe non vuote/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureCategories: { documentation: { tools: ["read", " "] } } }), {}),
+    /options\.captureCategories\.documentation\.tools deve essere un array di stringhe non vuote/,
+  );
 });
 
 test("resolveOptions: override espliciti di acquisizione e retrieval", () => {

@@ -113,9 +113,10 @@ errore esplicito, mai default silenziosi):
 | `autoReflect` | `true` | riflessione automatica a sessione idle |
 | `reflectThrottleMs` | `300000` | intervallo minimo tra due riflessioni della stessa sessione |
 | `project` | progetto OpenCode | scope di progetto delle memorie prodotte |
-| `autoCapture` | `true` | acquisizione selettiva dei contenuti tool (D16) |
-| `captureTools` | `read, skill, webfetch, fetch` | allowlist dei tool documentali da catturare |
-| `captureMaxChars` | `4000` | limite di caratteri per estratto acquisito |
+| `autoCapture` | `true` | acquisizione selettiva dei contenuti tool (D16/D21) |
+| `captureTools` | *(nessuna)* | allowlist ESPLICITA dei tool da catturare; omessa governano le categorie |
+| `captureCategories` | `file-read`, `documentation`, `file-modify` attive; `document-search`, `command-exec` disattive | configurazione per categoria: `enabled`, `maxChars`, `tools` (D21) |
+| `captureMaxChars` | `4000` | limite di caratteri per estratto: default per le categorie senza limite proprio |
 | `reflectMaxSeeds` | `8` | retrieval pre-riflessione: seed FTS massimi |
 | `reflectMaxHops` | `2` | retrieval pre-riflessione: profondità BFS sugli archi |
 | `reflectBudgetTokens` | `2000` | retrieval pre-riflessione: budget token del sottografo |
