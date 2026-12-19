@@ -38,7 +38,7 @@ import { createEdge } from "./edges.ts";
 import { addAlias } from "./aliases.ts";
 import { listMemories } from "./memories.ts";
 import { renderSubgraph, searchSubgraph } from "./search.ts";
-import { listPendingAcquisitions } from "./acquisition.ts";
+import { listPendingAcquisitions, markSourcesAssimilated } from "./acquisition.ts";
 import type { EpistemicState, Memory, MemoryKind } from "./types.ts";
 
 const KINDS: readonly string[] = [
@@ -286,28 +286,35 @@ export async function reflect(
   // (messaggi e acquisizioni) si basa su di esso, non sulla memoria del processo.
   const checkpoint = getReflectCheckpoint(db, sessionId);
 
-  // Acquisizioni a batch: si recuperano TUTTI i pending oltre il checkpoint,
-  // si spezzano gli estratti oversized in parti numerate (mai troncature) e
-  // si partizionano in batch che rispettino il budget del prompt. Il checkpoint
-  // avanza solo sui batch effettivamente presentati E consolidati: nessun
-  // contenuto viene saltato per limite di budget. Un errore a metà lascia il
-  // checkpoint all'ultimo batch completato; il retry riparte dal primo batch
-  // non completato.
+  // Acquisizioni a batch: si recuperano tutti i pending — contenuti con
+  // almeno una riga fonte NON ancora assimilata per questa sessione
+  // (`acquired_source.assimilated_at`, impostata dentro la transazione di
+  // scrittura) — si spezzano gli estratti oversized in parti numerate (mai
+  // troncature) e si partizionano in batch che rispettino il budget del
+  // prompt. Il checkpoint avanza solo sui batch effettivamente presentati E
+  // consolidati: nessun contenuto viene saltato per limite di budget. Un
+  // errore a metà lascia assimilazione e checkpoint all'ultimo batch
+  // completato; il retry riparte dal primo batch non completato.
   const pendingAcq = input.acquisitions
-    ? listPendingAcquisitions(db, sessionId, checkpoint.acquisitionSeq, Number.MAX_SAFE_INTEGER)
+    ? listPendingAcquisitions(db, sessionId, 0)
     : [];
   let batches: PresentedAcquisition[][] = planBatches(
     splitAcquisitions(
-      pendingAcq.map((a) => ({
-        id: a.id,
-        seq: a.seq,
-        toolName: a.toolName,
-        sourceKind: a.sourceKind,
-        sourceRef: a.sourceRef,
-        location: a.location,
-        status: a.status,
-        content: a.content,
-      })),
+      pendingAcq.map((a) => {
+        // Fonte primaria della sessione: la riga fonte non assimilata più
+        // vecchia di questo contenuto (provenienza del prompt).
+        const src = a.sources[0];
+        return {
+          id: a.id,
+          seq: a.seq,
+          toolName: src?.toolName ?? a.toolName,
+          sourceKind: src?.sourceKind ?? a.sourceKind,
+          sourceRef: src?.sourceRef ?? a.sourceRef,
+          location: src ? src.location : a.location,
+          status: a.status,
+          content: a.content,
+        };
+      }),
     ),
   );
   // Senza acquisizioni il transcript va comunque riflettuto: batch singolo vuoto.
@@ -446,6 +453,18 @@ export async function reflect(
       for (const a of aliases) {
         const memoryId = /^new:\d+$/.test(a.memory as string) ? refMap.get(a.memory as string)! : (a.memory as string);
         addAlias(db, (a.text as string).trim(), memoryId);
+      }
+
+      // Assimilazione per-singola-riga-fonte della sessione: gli estratti
+      // presentati in questo batch sono marcati DENTRO la stessa transazione.
+      // ROLLBACK → non assimilati → riprocessati al retry (né persi né
+      // duplicati); COMMIT → definitiva.
+      if (batch.length > 0) {
+        markSourcesAssimilated(
+          db,
+          sessionId,
+          [...new Set(batch.map((b) => b.baseId))],
+        );
       }
 
       // Checkpoint di riflessione: avanza SOLO qui, dentro la stessa transazione

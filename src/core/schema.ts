@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 interface Migration {
   version: number;
@@ -244,6 +244,103 @@ export const MIGRATIONS: Migration[] = [
           last_reflected_at INTEGER,
           updated_at      INTEGER NOT NULL
         );
+      `);
+    },
+  },
+  {
+    version: 5,
+    up: (db) => {
+      // Provenienza multipla degli estratti acquisiti (fix critico 3): lo
+      // stesso estratto consultato da più file/repo/sessioni non deve perdere
+      // alcuna provenienza. Il contenuto è deduplicato GLOBALE per hash; ogni
+      // fonte (file/URL/skill + posizione + sessione + tool + data) ha la sua
+      // riga in `acquired_source` (relazione molti-a-molti).
+      //
+      // `assimilated_at`: assimilazione per singolo.source della riga fonte,
+      // impostata dentro la transazione di scrittura di `reflect()` — la
+      // riflessione incrementale diventa precisa e resistente ai riavvii
+      // (rollback → non assimilata → riprocessata al retry).
+      //
+      // `applied_at`: un tool edit/write ha operato quella fonte nella
+      // sessione (stato "applicata" per-sessione, non globale).
+      db.exec(`
+        CREATE TABLE acquired_source (
+          id             TEXT PRIMARY KEY,        -- asN, mai riutilizzato
+          acquisition_id TEXT NOT NULL REFERENCES acquired_content(id),
+          session_id     TEXT NOT NULL,
+          tool_name      TEXT NOT NULL,
+          message_id     TEXT,                    -- messaggio di origine (se noto)
+          tool_call_id   TEXT,                    -- Tool.CallID della chiamata
+          source_kind    TEXT NOT NULL CHECK (source_kind IN ('file','skill','url','text')),
+          source_ref     TEXT NOT NULL,           -- path / id skill / URL
+          location       TEXT,                    -- posizione (es. "L10-40")
+          captured_at    INTEGER NOT NULL,
+          applied_at     INTEGER,
+          assimilated_at INTEGER
+        );
+
+        CREATE UNIQUE INDEX idx_acqsrc_uniq
+          ON acquired_source(acquisition_id, session_id, source_ref, IFNULL(location, ''));
+        CREATE INDEX idx_acqsrc_session ON acquired_source(session_id);
+        CREATE INDEX idx_acqsrc_acq     ON acquired_source(acquisition_id);
+      `);
+
+      // Backfill: una riga fonte per ogni contenuto esistente (la provenienza
+      // di quella cattura). I duplicati cross-sessione convergono sulla riga
+      // più vecchia (keeper): le fonti puntano a lui, poi le righe ridondanti
+      // vengono cancellate e `times_captured` sommato. L'assimilazione
+      // pre-v5 è approssimata dal watermark per sessione: righe con
+      // seq ≤ reflect_checkpoints.acquisition_seq sono già assimilate.
+      const contents = db
+        .prepare(`SELECT * FROM acquired_content ORDER BY rowid ASC`)
+        .all() as Array<Record<string, unknown>>;
+      const checkpoints = new Map<string, number>();
+      const cps = db
+        .prepare(`SELECT session_id, acquisition_seq FROM reflect_checkpoints`)
+        .all() as Array<{ session_id: string; acquisition_seq: number }>;
+      for (const c of cps) checkpoints.set(String(c.session_id), Number(c.acquisition_seq));
+
+      const keeperByHash = new Map<string, string>();
+      const insertSource = db.prepare(`
+        INSERT INTO acquired_source (id, acquisition_id, session_id, tool_name, message_id, tool_call_id,
+          source_kind, source_ref, location, captured_at, applied_at, assimilated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const row of contents) {
+        const id = String(row["id"]);
+        const hash = String(row["content_hash"]);
+        const sessionId = String(row["session_id"]);
+        if (!keeperByHash.has(hash)) keeperByHash.set(hash, id);
+        const keeper = keeperByHash.get(hash)!;
+        const seq = Number.isFinite(Number(id.slice(2))) ? Number(id.slice(2)) : 0;
+        const watermark = checkpoints.get(sessionId) ?? -1;
+        insertSource.run(
+          allocateId(db, "as"),
+          keeper,
+          sessionId,
+          String(row["tool_name"]),
+          row["message_id"] == null ? null : String(row["message_id"]),
+          row["tool_call_id"] == null ? null : String(row["tool_call_id"]),
+          String(row["source_kind"]),
+          String(row["source_ref"]),
+          row["location"] == null ? null : String(row["location"]),
+          Number(row["created_at"]),
+          row["status"] === "applied" ? Number(row["updated_at"]) : null,
+          seq <= watermark ? Number(row["created_at"]) : null,
+        );
+      }
+
+      db.exec(`
+        UPDATE acquired_content SET times_captured = (
+          SELECT SUM(x.times_captured) FROM acquired_content x
+          WHERE x.content_hash = acquired_content.content_hash
+        ) WHERE rowid IN (SELECT MIN(rowid) FROM acquired_content GROUP BY content_hash);
+
+        DELETE FROM acquired_content
+        WHERE rowid NOT IN (SELECT MIN(rowid) FROM acquired_content GROUP BY content_hash);
+
+        DROP INDEX idx_acquired_hash;
+        CREATE UNIQUE INDEX idx_acquired_hash ON acquired_content(content_hash);
       `);
     },
   },

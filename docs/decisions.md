@@ -461,3 +461,70 @@ caratteri — una sessione con messaggi enormi può troncare alla coda. Il
 `acquisition_seq` assimila ogni estratto una volta sola per sessione: se il
 modello non ci fa niente, l'estratto non riappare (nessuna loop di
 riassimilazione).
+
+## D18 — Acquisizioni a batch: il checkpoint avanza solo su ciò che è stato presentato e consolidato
+
+**Problema.** Il pass di riflessione recuperava fino a 50 estratti pending ma
+il prompt ha un budget (`ACQ_TOTAL_MAX_CHARS = 24000`) con troncatura per voce
+(`ACQ_ITEM_MAX_CHARS = 4000`): in pratica ~6 estratti entravano davvero e gli
+altri venivano «omessi per budget» — mentre il checkpoint
+(`acquisition_seq`) avanzava al max di TUTTI i pending. Risultato: documentazione
+letta durante la sessione poteva essere saltata **per sempre**, senza traccia.
+
+**Correzione.** Gli estratti non si troncano più e non si omettono più:
+- `splitAcquisitions`: gli estratti oversize diventano parti numerate
+  (`acN.p1`, `acN.p2`, …) che ricomposte riproducono l'originale;
+- `planBatches`: partizionamento in batch che rispettano il budget (costo =
+  contenuto + overhead di rendering per voce), ordine preservato;
+- ogni batch è un run indipendente (`runs` con `stats.batch`/`stats.batches`);
+- checkpoint, scritture e assimilazione delle fonti stanno nella STESSA
+  transazione del batch: `acquisition_seq` arriva al max del batch CORRENTE e
+  `processed_count` solo con l'ultimo batch; ROLLBACK → il batch viene
+  riprocessato da pulito al retry.
+
+**Razionale.** Nessun contenuto va perso per limite di budget: il checkpoint è
+la verità su cosa è stato effettivamente presentato E consolidato, non su cosa
+è stato recuperato. L'atomicità batch rende la ripresa esatta (dal primo batch
+incompleto) senza duplicati né buchi.
+
+**Conseguenze.** Un pass può richiedere più chiamate al provider (una per
+batch); le parti dello stesso estratto possono finire in batch diversi (il
+prompt istruisce il modello a trattare `[parte k/n]` come un'unica materia). Il
+budget resta un limite PER batch: il numero di batch cresce col volume, non si
+perde nulla.
+
+## D19 — Provenienza multipla degli estratti: contenuto globale, fonti per riga (schema v5)
+
+**Problema.** Il dedup era per `(sessione, hash)`: lo stesso estratto
+consultato da due file/repo/sessioni diversi generava righe separate o,
+peggio, la seconda provenienza si perdeva (solo `times_captured` saliva). Una
+conoscenza documentata in più posti non era più riconducibile a tutte le fonti.
+
+**Correzione.** Schema v5 — separazione contenuto/provenienza (molti-a-molti):
+- `acquired_content`: dedup GLOBALE per hash (id e hash stabili, indice
+  univoco su `content_hash`); il testo esiste una sola volta;
+- `acquired_source` (nuova): una riga per ogni `(contenuto, sessione, fonte,
+  posizione)` con tool, messaggio, tool-call, data di cattura, `applied_at` e
+  `assimilated_at`;
+- `markApplied` marca `applied_at` sulla riga fonte: lo stato «applicata» è
+  per-sessione (derivato da `sessionStatus`), mai globale — la stessa
+  conoscenza usata in una sessione e sola letta in un'altra ha stati diversi;
+- assimilazione tracciata per riga fonte: `markSourcesAssimilated` lavora
+  dentro la transazione di scrittura di `reflect()` (rollback → non assimilata
+  → riprocessata); il pending della riflessione è «contenuti con almeno una
+  riga fonte non assimilata della sessione»;
+- migrazione v4→v5: backfill di una riga fonte per ogni contenuto esistente,
+  merge dei duplicati cross-sessione sulla riga più vecchia (keeper) con
+  `times_captured` sommato; assimilazione pre-v5 approssimata dal watermark
+  per sessione (`reflect_checkpoints.acquisition_seq`).
+
+**Razionale.** Una stessa conoscenza deve restare riconducibile a tutte le
+fonti che l'hanno documentata, senza duplicare il contenuto (hash stabile).
+L'assimilazione per riga fonte rende la riflessione incrementale precisa e
+resistente ai riavvii, e permette la ripresa esatta dei batch (D18).
+
+**Conseguenze.** `listPendingAcquisitions` non filtra più per watermark seq
+(l'assimilazione è per riga fonte); `status` della riga contenuto resta un
+marker aggregato di ispezione, lo stato per-sessione è derivato. Il backfill
+approssima l'assimilazione pre-v5 col watermark: le righe sources non hanno la
+storia esatta di quando sono state riflettute.

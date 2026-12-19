@@ -14,7 +14,8 @@
  * 3. filtraggio segreti: pattern noti (chiavi private, `api_key=…`, bearer
  *    token, key style `sk-…`) scartano l'estratto prima di qualsiasi scrittura.
  *
- * Il dedup (sessione + hash) e lo storage vivono nel core (`captureContent`).
+ * Il dedup globale per hash e la provenienza multipla (`acquired_source`)
+ * vivono nel core (`captureContent`).
  * Di OpenCode qui si usa solo la forma dell'hook: tutta la decisione è testabile
  * con input fake.
  */
