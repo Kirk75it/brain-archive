@@ -1,17 +1,22 @@
 /**
  * brain-archive — integrazione OpenCode (Fase 3).
  *
- * Tre superfici, tutte sottili sopra il core:
+ * Quattro superfici, tutte sottili sopra il core:
  *
  * 1. **Iniezione** (hook `context`): al primo turno il messaggio utente diventa
  *    query di retrieval e il sottografo associativo viene pushato nei system
  *    part. Il testo è calcolato una volta per sessione e cacheato: il prefisso
  *    del prompt resta stabile tra le chiamate (prompt-cache del provider).
  * 2. **Riflessione automatica** (hook `experimental.idle`): a sessione idle,
- *    con throttle e delta messaggi (vedi reflect-trigger.ts), il transcript
- *    diventa memorie via `reflect()` — validate-then-write, archi `proposed`.
+ *    con throttle e delta messaggi persistito (`reflect_checkpoints`), il
+ *    transcript nuovo + retrieval associativo + estratti acquisiti diventano
+ *    memorie via `reflect()` — validate-then-write, archi `proposed`.
  * 3. **Tool** (`brain_search` / `brain_get` / `brain_link`): retrieval e
  *    proposta archi on-demand, per l'agente e per l'operatore.
+ * 4. **Acquisizione selettiva** (hook `tool.execute.after`): gli estratti
+ *    documentali dei tool in allowlist (read/skill/webfetch) finiscono in
+ *    `acquired_content` con dedup e limite di dimensione; `edit`/`write`
+ *    marcano le fonti lette come applicate (D16).
  *
  * Provider: `resolveProvider({config, host})` — la config `~/.brain/config.json`
  * (openai-compat) ha la priorità; senza config si usa il modello host tramite
@@ -22,6 +27,7 @@
  */
 import { Plugin } from "@opencode/plugin";
 import { loadConfig, openBrain, resolveProvider, type BrainConfig } from "../core/index.ts";
+import { createCaptureHook } from "./capture.ts";
 import { captureModelRef, createHostProvider, type HostModelRef } from "./host.ts";
 import { buildInjectionText } from "./inject.ts";
 import { createReflectTrigger } from "./reflect-trigger.ts";
@@ -74,6 +80,20 @@ export async function wireBrain(
   });
   registrations.push(toolReg);
 
+  // Acquisizione selettiva dei contenuti dei tool (hook reale execute.after).
+  if (options.autoCapture) {
+    const capture = createCaptureHook({
+      db,
+      tools: options.captureTools,
+      maxChars: options.captureMaxChars,
+      log: defaultLog,
+    });
+    const capReg = await ctx.tool.hook("execute.after", (input) => {
+      capture.onToolAfter(input); // sincrono e mai-throw: non rallenta i tool host
+    });
+    registrations.push(capReg);
+  }
+
   // Iniezione del sottografo: una volta per sessione, testo cacheato.
   const injectionStates = new Map<string, string | null>();
   if (options.autoInject) {
@@ -103,12 +123,18 @@ export async function wireBrain(
     registrations.push(reg);
   }
 
-  // Riflessione automatica a idle.
+  // Riflessione automatica a idle: delta persistito, retrieval associativo
+  // (progetto = boost soft) e assimilazione degli estratti acquisiti.
   const trigger = createReflectTrigger({
     db,
     provider,
     project,
     throttleMs: options.reflectThrottleMs,
+    retrieval: {
+      maxSeeds: options.reflectMaxSeeds,
+      maxHops: options.reflectMaxHops,
+      budgetTokens: options.reflectBudgetTokens,
+    },
     getContext: (sessionID) => ctx.session.context({ sessionID }),
     log: defaultLog,
   });

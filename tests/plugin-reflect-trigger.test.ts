@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openBrain, type BrainDb } from "../src/core/schema.ts";
+import { captureContent } from "../src/core/acquisition.ts";
+import { getReflectCheckpoint } from "../src/core/reflect.ts";
 import { listMemories } from "../src/core/memories.ts";
 import { listRuns } from "../src/core/runs.ts";
 import { createReflectTrigger } from "../src/plugin/reflect-trigger.ts";
@@ -20,6 +22,7 @@ function setup(opts: {
   maxStates?: number;
   project?: string | null;
   contexts?: Record<string, readonly unknown[]>;
+  contextMessages?: number;
 } = {}) {
   const db: BrainDb = openBrain();
   const logs: string[] = [];
@@ -37,6 +40,7 @@ function setup(opts: {
       logs.push(detail === undefined ? message : `${message}: ${String(detail)}`);
     },
     ...(opts.maxStates !== undefined ? { maxStates: opts.maxStates } : {}),
+    ...(opts.contextMessages !== undefined ? { contextMessages: opts.contextMessages } : {}),
   });
   return {
     db,
@@ -199,4 +203,117 @@ test("trigger: project reach reflection → memoria scoped", async () => {
   const memories = listMemories(s.db);
   assert.equal(memories.length, 1);
   assert.equal(memories[0]!.project, "proj-t");
+});
+
+test("trigger: checkpoint persistito — dopo un riavvio la sessione non si riflette daccapo", async () => {
+  const db = openBrain();
+  const contexts: Record<string, readonly unknown[]> = { sA: [USER, ASSISTANT] };
+  const provider1 = new FakeProvider([reflectJson("fatto X")]);
+  const deps = {
+    db,
+    project: null as string | null,
+    throttleMs: 0,
+    getContext: async (sessionID: string) => contexts[sessionID] ?? [],
+  };
+  const t1 = createReflectTrigger({ ...deps, provider: provider1 });
+  await t1.onIdle("sA");
+  assert.equal(provider1.calls.length, 1);
+  const cp = getReflectCheckpoint(db, "sA");
+  assert.equal(cp.processedCount, 2, "il reflect persiste il progresso nella stessa transazione");
+
+  // "Riavvio": nuovo trigger (stato in memoria perso) sullo stesso db.
+  const provider2 = new FakeProvider([]);
+  const t2 = createReflectTrigger({ ...deps, provider: provider2 });
+  await t2.onIdle("sA");
+  assert.equal(
+    provider2.calls.length,
+    0,
+    "il delta riparte dal checkpoint persistito: nessun transcript ri-elaborato",
+  );
+  assert.equal(t2.states.get("sA")!.lastReflectedCount, 2);
+
+  // Con un messaggio nuovo riparte dalla coda, non dal principio.
+  contexts["sA"] = [...(contexts["sA"] as unknown[]), { type: "user", text: "un'altra cosa" }];
+  const provider3 = new FakeProvider([reflectJson("fatto Y")]);
+  const t3 = createReflectTrigger({ ...deps, provider: provider3, contextMessages: 1 });
+  await t3.onIdle("sA");
+  assert.equal(provider3.calls.length, 1);
+  const prompt = provider3.calls[0]!.map((m) => m.content).join("\n");
+  assert.ok(prompt.includes("un'altra cosa"));
+  assert.ok(!prompt.includes("user: ciao"), "con contextMessages=1 la finestra manda solo il nuovo");
+});
+
+test("trigger: finestra incrementale — contextMessages limita la coda nel prompt", async () => {
+  const messages = [
+    { type: "user", text: "domanda-vecchia" },
+    { type: "assistant", content: [{ type: "text", text: "risposta-vecchia" }] },
+    { type: "user", text: "domanda-nuova" },
+  ];
+  const s = setup({
+    script: [reflectJson("fatto X")],
+    throttleMs: 0,
+    contextMessages: 2,
+    contexts: { sA: messages },
+  });
+  await s.trigger.onIdle("sA");
+  const prompt = (s.provider as FakeProvider).calls[0]!.map((m) => m.content).join("\n");
+  assert.ok(prompt.includes("domanda-nuova"), "il nuovo è nel prompt");
+  assert.ok(prompt.includes("risposta-vecchia"), "la coda di contesto recente resta");
+  assert.ok(!prompt.includes("domanda-vecchia"), "fuori dalla coda: escluso");
+});
+
+test("trigger: estratti acquisiti pending → nel prompt e processati (log)", async () => {
+  const db = openBrain();
+  captureContent(db, {
+    sessionId: "sA",
+    toolName: "read",
+    sourceKind: "file",
+    sourceRef: "docs/api.md",
+    content: "Gli endpoint sono /v1/things e /v1/widgets",
+  });
+  const logs: string[] = [];
+  const provider = new FakeProvider([reflectJson("fatto X")]);
+  const trigger = createReflectTrigger({
+    db,
+    provider,
+    project: null,
+    throttleMs: 0,
+    getContext: async () => [USER, ASSISTANT],
+    log: (message) => logs.push(message),
+  });
+  await trigger.onIdle("sA");
+  const prompt = provider.calls[0]!.map((m) => m.content).join("\n");
+  assert.ok(prompt.includes("/v1/things"), "l'estratto acquisito arriva al modello");
+  assert.ok(
+    logs.some((l) => l.includes("1 estratti assimilati")),
+    "il log riassume gli estratti processati",
+  );
+  // Il checkpoint sulle acquisizioni avanza: un secondo pass non li ripiglia.
+  const cp = getReflectCheckpoint(db, "sA");
+  assert.ok(cp.acquisitionSeq > 0);
+});
+
+test("trigger: acquisitions=false → gli estratti restano pending", async () => {
+  const db = openBrain();
+  captureContent(db, {
+    sessionId: "sA",
+    toolName: "read",
+    sourceKind: "file",
+    sourceRef: "docs/api.md",
+    content: "contenuto da non assimilare",
+  });
+  const provider = new FakeProvider([reflectJson("fatto X")]);
+  const trigger = createReflectTrigger({
+    db,
+    provider,
+    project: null,
+    throttleMs: 0,
+    getContext: async () => [USER, ASSISTANT],
+    acquisitions: false,
+  });
+  await trigger.onIdle("sA");
+  const prompt = provider.calls[0]!.map((m) => m.content).join("\n");
+  assert.ok(!prompt.includes("contenuto da non assimilare"));
+  const cp = getReflectCheckpoint(db, "sA");
+  assert.equal(cp.acquisitionSeq, 0, "senza assimilazione il seq resta dov'era");
 });

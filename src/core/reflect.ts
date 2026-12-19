@@ -19,12 +19,14 @@
  */
 import type { BrainDb } from "./schema.ts";
 import type { LlmProvider } from "./provider.ts";
-import { buildReflectMessages, extractJsonObject } from "./doctrine.ts";
+import { buildReflectMessages, extractJsonObject, type AcquiredForPrompt } from "./doctrine.ts";
 import { endRun, startRun } from "./runs.ts";
 import { createMemory } from "./memories.ts";
 import { createEdge } from "./edges.ts";
 import { addAlias } from "./aliases.ts";
 import { listMemories } from "./memories.ts";
+import { renderSubgraph, searchSubgraph } from "./search.ts";
+import { listPendingAcquisitions } from "./acquisition.ts";
 import type { EpistemicState, Memory, MemoryKind } from "./types.ts";
 
 const KINDS: readonly string[] = [
@@ -58,6 +60,27 @@ export interface ReflectInput {
   mode?: "auto" | "manual";
   /** Quante memorie recenti dare al modello come contesto (default 8). */
   contextLimit?: number;
+  /**
+   * Concetti della sessione per il retrieval associativo (FTS5 su contenuto+alias
+   * → espansione BFS sugli archi). Assente/vuoto → nessun retrieval. Il progetto
+   * è boost soft, mai esclusione: il recupero reaching anche conoscenze vecchie o
+   * di altri progetti.
+   */
+  query?: string;
+  /** Profondità e budget del retrieval associativo (default: 8 seed, 2 hop, 2000 token). */
+  retrieval?: { maxSeeds?: number; maxHops?: number; budgetTokens?: number };
+  /**
+   * Includi i contenuti acquisiti dai tool della sessione non ancora assimilati
+   * (default false: CLI e riflessioni manuali restano invariate). L'idempotenza
+   * viene dal checkpoint `acquisition_seq`.
+   */
+  acquisitions?: boolean;
+  /**
+   * Se presente, il checkpoint di riflessione avanza DENTRO la stessa transazione
+   * di scrittura (mai prima del completamento effettivo: un ROLLBACK lo lascia
+   * dov'era e il retry riparte pulito).
+   */
+  checkpointProcessedCount?: number;
 }
 
 export interface ReflectResult {
@@ -65,7 +88,37 @@ export interface ReflectResult {
   memories: Memory[];
   edgesCreated: number;
   aliasesCreated: number;
+  /** Memorie del sottografo associativo presentate al modello (0 se nessun retrieval). */
+  retrievedMemories: number;
+  /** Estratti acquisiti assimilati in questo pass (0 se `acquisitions: false`). */
+  acquisitionsProcessed: number;
   stats: { memoriesCreated: number; edgesProposed: number; aliasesAdded: number };
+}
+
+export interface ReflectCheckpoint {
+  /** Messaggi significativi già riflessi. */
+  processedCount: number;
+  /** Ultimo seq di `acquired_content` già assimilato. */
+  acquisitionSeq: number;
+  lastReflectedAt: number | null;
+}
+
+/** Checkpoint persistito di una sessione (default 0: mai riflessa). */
+export function getReflectCheckpoint(db: BrainDb, sessionId: string): ReflectCheckpoint {
+  const row = db
+    .prepare(
+      `SELECT processed_count, acquisition_seq, last_reflected_at
+       FROM reflect_checkpoints WHERE session_id = ?`,
+    )
+    .get(sessionId) as
+    | { processed_count: number; acquisition_seq: number; last_reflected_at: number | null }
+    | undefined;
+  if (!row) return { processedCount: 0, acquisitionSeq: 0, lastReflectedAt: null };
+  return {
+    processedCount: Number(row["processed_count"]),
+    acquisitionSeq: Number(row["acquisition_seq"]),
+    lastReflectedAt: row["last_reflected_at"] == null ? null : Number(row["last_reflected_at"]),
+  };
 }
 
 interface RawMemory {
@@ -210,6 +263,52 @@ export async function reflect(
     project: m.project,
   }));
 
+  // Checkpoint persistito della sessione: da qui in avanti l'idempotenza
+  // (messaggi e acquisizioni) si basa su di esso, non sulla memoria del processo.
+  const checkpoint = getReflectCheckpoint(db, sessionId);
+
+  // Contenuti acquisiti dai tool non ancora assimilati (incrementale: solo
+  // seq > checkpoint.acquisition_seq). Il modello decide cosa assimilare.
+  let acquisitions: AcquiredForPrompt[] = [];
+  let acquisitionSeq = checkpoint.acquisitionSeq;
+  if (input.acquisitions) {
+    const pending = listPendingAcquisitions(db, sessionId, checkpoint.acquisitionSeq);
+    acquisitions = pending.map((a) => ({
+      id: a.id,
+      toolName: a.toolName,
+      sourceKind: a.sourceKind,
+      sourceRef: a.sourceRef,
+      location: a.location,
+      status: a.status,
+      content: a.content,
+    }));
+    if (pending.length > 0) {
+      acquisitionSeq = Math.max(...pending.map((a) => a.seq));
+    }
+  }
+
+  // Retrieval associativo: FTS5 su contenuto+alias → espansione BFS sugli archi
+  // del grafo. Il progetto è boost soft, mai esclusione: vengono recuperate anche
+  // conoscenze vecchie, di altri progetti o lessicalmente distanti (raggiunte via
+  // relazioni). Separazione netta: il sistema recupera e presenta, il modello
+  // giudica cosa è pertinente (nessuna decision server-side sul significato).
+  let associative: string | undefined;
+  let retrievedMemories = 0;
+  const query = input.query?.trim();
+  if (query) {
+    const sub = searchSubgraph(db, {
+      query,
+      ...(input.project ? { project: input.project } : {}),
+      ...(input.retrieval?.maxSeeds != null ? { maxSeeds: input.retrieval.maxSeeds } : {}),
+      ...(input.retrieval?.maxHops != null ? { maxHops: input.retrieval.maxHops } : {}),
+      ...(input.retrieval?.budgetTokens != null
+        ? { budgetTokens: input.retrieval.budgetTokens }
+        : {}),
+    });
+    retrievedMemories = sub.seeds.length + sub.expanded.length;
+    if (retrievedMemories > 0) associative = renderSubgraph(sub);
+  }
+
   const run = startRun(db, { mode, provider: provider.name, model: provider.model });
 
   let text: string;
@@ -218,6 +317,8 @@ export async function reflect(
       transcript: input.transcript,
       context,
       project: input.project ?? undefined,
+      ...(associative != null ? { associative } : {}),
+      ...(acquisitions.length > 0 ? { acquisitions } : {}),
     }));
   } catch (err) {
     endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
@@ -290,6 +391,30 @@ export async function reflect(
       addAlias(db, (a.text as string).trim(), memoryId);
     }
 
+    // Checkpoint di riflessione: avanza SOLO qui, dentro la stessa transazione
+    // delle scritture. Un ROLLBACK lo lascia dov'era — al retry le stesse
+    // acquisizioni e gli stessi messaggi vengono riprocessati da puliti.
+    // MAX() sulle due colonne: un contenuto riavvolto non fa retrocedere il
+    // checkpoint (la reflection riemette comunque, il dedup dottrinale regge).
+    if (input.checkpointProcessedCount !== undefined || input.acquisitions) {
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO reflect_checkpoints (session_id, processed_count, acquisition_seq, last_reflected_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           processed_count = MAX(processed_count, excluded.processed_count),
+           acquisition_seq = MAX(acquisition_seq, excluded.acquisition_seq),
+           last_reflected_at = excluded.last_reflected_at,
+           updated_at = excluded.updated_at`,
+      ).run(
+        sessionId,
+        input.checkpointProcessedCount ?? checkpoint.processedCount,
+        acquisitionSeq,
+        now,
+        now,
+      );
+    }
+
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
@@ -303,5 +428,13 @@ export async function reflect(
     aliasesAdded: aliases.length,
   };
   const finished = endRun(db, run.id, { outcome: "ok", stats });
-  return { runId: finished.id, memories: created, edgesCreated: edges.length, aliasesCreated: aliases.length, stats };
+  return {
+    runId: finished.id,
+    memories: created,
+    edgesCreated: edges.length,
+    aliasesCreated: aliases.length,
+    retrievedMemories,
+    acquisitionsProcessed: acquisitions.length,
+    stats,
+  };
 }

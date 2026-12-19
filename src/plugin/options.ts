@@ -7,6 +7,7 @@
  * un default silenzioso.
  */
 import { defaultDbPath, expandHome, loadConfig, type BrainConfig } from "../core/index.ts";
+import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_CAPTURE_TOOLS } from "./capture.ts";
 
 /** Chiavi che il plugin legge da `ctx.options` (PluginOptions è un record libero). */
 export interface BrainPluginOptions {
@@ -20,6 +21,18 @@ export interface BrainPluginOptions {
   reflectThrottleMs?: number;
   /** Override del progetto di scope (default: progetto di OpenCode). */
   project?: string;
+  /** Acquisizione selettiva dei contenuti dei tool (default true, D16). */
+  autoCapture?: boolean;
+  /** Allowlist dei tool documentali da catturare (default: read, skill, webfetch, fetch). */
+  captureTools?: string[];
+  /** Limite di caratteri per estratto acquisito (default 4000). */
+  captureMaxChars?: number;
+  /** Retrieval associativo prima della riflessione: seed FTS massimi (default 8). */
+  reflectMaxSeeds?: number;
+  /** Retrieval associativo: profondità BFS sugli archi (default 2). */
+  reflectMaxHops?: number;
+  /** Retrieval associativo: budget token del sottografo (default 2000). */
+  reflectBudgetTokens?: number;
 }
 
 export interface ResolvedOptions {
@@ -30,10 +43,18 @@ export interface ResolvedOptions {
   reflectThrottleMs: number;
   /** `null` → chi risolve usa il progetto host (ctx.location). */
   project: string | null;
+  autoCapture: boolean;
+  captureTools: string[];
+  captureMaxChars: number;
+  reflectMaxSeeds: number;
+  reflectMaxHops: number;
+  reflectBudgetTokens: number;
 }
 
 export const DEFAULT_BUDGET_TOKENS = 2000;
 export const DEFAULT_REFLECT_THROTTLE_MS = 5 * 60 * 1000;
+export const DEFAULT_REFLECT_MAX_SEEDS = 8;
+export const DEFAULT_REFLECT_MAX_HOPS = 2;
 
 function requireBool(value: unknown, key: string): boolean | undefined {
   if (value === undefined) return undefined;
@@ -67,6 +88,30 @@ function requirePositiveNumber(value: unknown, key: string): number | undefined 
   return value;
 }
 
+function requirePositiveInteger(value: unknown, key: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`brain-archive: ${key} deve essere un intero > 0`);
+  }
+  return value;
+}
+
+function requireNonNegativeInteger(value: unknown, key: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`brain-archive: ${key} deve essere un intero >= 0`);
+  }
+  return value;
+}
+
+function requireStringArray(value: unknown, key: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((v) => typeof v !== "string" || !v.trim())) {
+    throw new Error(`brain-archive: ${key} deve essere un array di stringhe non vuote`);
+  }
+  return value as string[];
+}
+
 /**
  * Risolve le opzioni effettive del plugin. `raw` = opzioni del plugin
  * (default `{}`), `config` = `~/.brain/config.json` già caricato (default:
@@ -93,5 +138,21 @@ export function resolveOptions(
       requireNonNegativeNumber(raw.reflectThrottleMs, "options.reflectThrottleMs") ??
       DEFAULT_REFLECT_THROTTLE_MS,
     project: requireString(raw.project, "options.project") ?? null,
+    autoCapture: requireBool(raw.autoCapture, "options.autoCapture") ?? true,
+    captureTools: requireStringArray(raw.captureTools, "options.captureTools") ?? [
+      ...DEFAULT_CAPTURE_TOOLS,
+    ],
+    captureMaxChars:
+      requirePositiveInteger(raw.captureMaxChars, "options.captureMaxChars") ??
+      DEFAULT_CAPTURE_MAX_CHARS,
+    reflectMaxSeeds:
+      requirePositiveInteger(raw.reflectMaxSeeds, "options.reflectMaxSeeds") ??
+      DEFAULT_REFLECT_MAX_SEEDS,
+    reflectMaxHops:
+      requireNonNegativeInteger(raw.reflectMaxHops, "options.reflectMaxHops") ??
+      DEFAULT_REFLECT_MAX_HOPS,
+    reflectBudgetTokens:
+      requirePositiveInteger(raw.reflectBudgetTokens, "options.reflectBudgetTokens") ??
+      DEFAULT_BUDGET_TOKENS,
   };
 }

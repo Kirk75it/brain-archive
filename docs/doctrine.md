@@ -1,7 +1,8 @@
 # Dottrina di riflessione e consolidamento
 
-Versione: **1** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
-parte del contratto con il modello ed è testata).
+Versione: **2** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
+parte del contratto con il modello ed è testata). La v2 aggiunge l'assimilazione
+dei contenuti acquisiti dai tool e il retrieval associativo pre-riflessione (D16/D17).
 
 Questo documento è la dottrina *umana*: cosa crede il sistema di stare facendo e
 perché. I prompt effettivi sono costruiti in `src/core/doctrine.ts`
@@ -32,6 +33,39 @@ lo valida, lo scrive atomicamente e lo traccia (run log, provenienza).
   recenti per id: il modello non deve duplicare);
 - qualsiasi cosa non giustificata dal transcript: il modello non inventa —
   se non c'è nulla di utile, risponde con array vuoti.
+
+## Acquisizione selettiva e riflessione incrementale (v2)
+
+Il transcript viaggia leggero (traiettoria, mai payload dei tool — D14). I
+contenuti documentali arrivano per **acquisizione selettiva** (D16): i tool
+`read`/`skill`/`webfetch`/`fetch` (allowlist configurabile) lasciano un estratto
+troncato (default 4000 caratteri) in `acquired_content`, deduplicato per
+(sessione, hash); `edit`/`write` sulla stessa fonte la marcano `applied`. Il
+filtro segreti scarta gli estratti con credenziali note prima della persistenza.
+
+Il pass di riflessione (D17) riceve tre ingredienti, oltre al transcript:
+
+- **solo il contenuto nuovo** della sessione (finestra incrementale + coda di
+  contesto recente), non l'integrale;
+- il **sottografo associativo** recuperato con FTS5+grafo dalla query dei
+  messaggi utente (progetto = boost soft, mai esclusione): se una conoscenza
+  correla già copre ciò che stai per proporre, proponi al più un arco;
+- gli **estratti acquisiti** non ancora assimilati, come materia prima.
+
+Regole di assimilazione degli estratti:
+
+- sono materia prima da assimilare, **non da copiare**: sintesi autocontenute
+  che citano la fonte (`source_ref`) nel content o nei tags;
+- `read` = contenuto solo letto → `observed`/`inferred`;
+- `applied` = contenuto effettivamente applicato → stato epistemico più forte
+  (es. `verified`) solo se il transcript mostra l'applicazione o una verifica;
+- negli estratti possono capitare credenziali o dati sensibili: ignorare quei
+  frammenti e non proporli come memorie.
+
+Il progresso è **persistito** (`reflect_checkpoints`: `processed_count` +
+`acquisition_seq`, avanzati solo a successo nella stessa transazione delle
+scritture): al riavvio del plugin la sessione riparte dal checkpoint, senza
+rielaborare il transcript integrale e senza duplicare memorie o assimilazioni.
 
 ## I due assi del modello dati
 

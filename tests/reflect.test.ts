@@ -235,7 +235,7 @@ test("reflect: contextLimit e mode personalizzati", async () => {
   });
   const user = provider.calls[0]![1]!.content;
   // solo 2 memorie nel contesto (le più recenti)
-  assert.match(user, /Memorie esistenti/);
+  assert.match(user, /Memorie recenti/);
   const listed = user.split("\n").filter((l) => l.startsWith("- [m")).length;
   assert.equal(listed, 2);
   assert.equal(getRun(db, result.runId)!.mode, "auto");

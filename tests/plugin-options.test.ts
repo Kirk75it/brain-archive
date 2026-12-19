@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { defaultDbPath, expandHome } from "../src/core/index.ts";
+import { DEFAULT_CAPTURE_TOOLS } from "../src/plugin/capture.ts";
 import {
   DEFAULT_BUDGET_TOKENS,
+  DEFAULT_REFLECT_MAX_HOPS,
+  DEFAULT_REFLECT_MAX_SEEDS,
   DEFAULT_REFLECT_THROTTLE_MS,
   resolveOptions,
   type BrainPluginOptions,
@@ -45,6 +48,75 @@ test("resolveOptions: ~ espanso", () => {
 
 test("resolveOptions: reflectThrottleMs 0 è ammesso (mai throttling)", () => {
   assert.equal(resolveOptions({ reflectThrottleMs: 0 }, {}).reflectThrottleMs, 0);
+});
+
+test("resolveOptions: default di acquisizione e retrieval (D16/D17)", () => {
+  const opts = resolveOptions({}, {});
+  assert.equal(opts.autoCapture, true);
+  assert.deepEqual(opts.captureTools, [...DEFAULT_CAPTURE_TOOLS]);
+  assert.deepEqual(opts.captureTools, ["read", "skill", "webfetch", "fetch"]);
+  assert.equal(opts.captureMaxChars, 4000);
+  assert.equal(opts.reflectMaxSeeds, DEFAULT_REFLECT_MAX_SEEDS);
+  assert.equal(opts.reflectMaxSeeds, 8);
+  assert.equal(opts.reflectMaxHops, DEFAULT_REFLECT_MAX_HOPS);
+  assert.equal(opts.reflectMaxHops, 2);
+  assert.equal(opts.reflectBudgetTokens, DEFAULT_BUDGET_TOKENS);
+});
+
+test("resolveOptions: override espliciti di acquisizione e retrieval", () => {
+  const opts = resolveOptions(
+    {
+      autoCapture: false,
+      captureTools: ["read"],
+      captureMaxChars: 500,
+      reflectMaxSeeds: 3,
+      reflectMaxHops: 0,
+      reflectBudgetTokens: 800,
+    },
+    {},
+  );
+  assert.equal(opts.autoCapture, false);
+  assert.deepEqual(opts.captureTools, ["read"]);
+  assert.equal(opts.captureMaxChars, 500);
+  assert.equal(opts.reflectMaxSeeds, 3);
+  assert.equal(opts.reflectMaxHops, 0, "0 hop è ammesso (solo seed)");
+  assert.equal(opts.reflectBudgetTokens, 800);
+});
+
+test("resolveOptions: errori espliciti su capture/retrieval", () => {
+  const bad = (value: unknown) => value as unknown as BrainPluginOptions;
+  assert.throws(
+    () => resolveOptions(bad({ autoCapture: "sì" }), {}),
+    /options\.autoCapture deve essere un booleano/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureTools: "read" }), {}),
+    /options\.captureTools deve essere un array di stringhe non vuote/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureTools: ["read", "  "] }), {}),
+    /options\.captureTools deve essere un array di stringhe non vuote/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureMaxChars: 0 }), {}),
+    /options\.captureMaxChars deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ captureMaxChars: 1.5 }), {}),
+    /options\.captureMaxChars deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ reflectMaxSeeds: 0 }), {}),
+    /options\.reflectMaxSeeds deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ reflectMaxHops: -1 }), {}),
+    /options\.reflectMaxHops deve essere un intero >= 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ reflectBudgetTokens: 0 }), {}),
+    /options\.reflectBudgetTokens deve essere un intero > 0/,
+  );
 });
 
 test("resolveOptions: errori espliciti, mai default silenziosi", () => {

@@ -12,6 +12,7 @@ export * from "./aliases.ts";
 export * from "./verifications.ts";
 export * from "./tokens.ts";
 export * from "./search.ts";
+export * from "./acquisition.ts";
 export * from "./provider.ts";
 export * from "./config.ts";
 export * from "./doctrine.ts";

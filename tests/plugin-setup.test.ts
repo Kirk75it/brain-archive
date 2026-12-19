@@ -23,12 +23,13 @@ interface FakeCtxOpts {
 
 /**
  * `Plugin.Context` fake: solo le superfici che wireBrain consuma
- * (options, location, experimental.generate, tool.transform, session.hook,
- * session.context). Le registration tracciano il dispose.
+ * (options, location, experimental.generate, tool.transform, tool.hook,
+ * session.hook, session.context). Le registration tracciano il dispose.
  */
 function fakeCtx(opts: FakeCtxOpts = {}) {
   const addedTools: BrainTool[] = [];
   const hooks = new Map<string, (input: any) => unknown>();
+  const toolHooks = new Map<string, (input: any) => unknown>();
   const disposed: string[] = [];
   const makeReg = (id: string) => ({ dispose: async () => void disposed.push(id) });
   const ctx = {
@@ -42,6 +43,10 @@ function fakeCtx(opts: FakeCtxOpts = {}) {
         cb({ add: (tool) => void addedTools.push(tool as BrainTool) });
         return makeReg("tool");
       },
+      hook: async (name: string, cb: (input: any) => unknown) => {
+        toolHooks.set(name, cb);
+        return makeReg(`tool.${name}`);
+      },
     },
     session: {
       hook: async (name: string, cb: (input: any) => unknown) => {
@@ -51,7 +56,7 @@ function fakeCtx(opts: FakeCtxOpts = {}) {
       context: async ({ sessionID }: { sessionID: string }) => opts.contexts?.[sessionID] ?? [],
     },
   };
-  return { ctx: ctx as unknown as Plugin.Context, addedTools, hooks, disposed };
+  return { ctx: ctx as unknown as Plugin.Context, addedTools, hooks, toolHooks, disposed };
 }
 
 /** Generate host rinviato: il test controlla quando e cosa risponde. */
@@ -81,7 +86,7 @@ const settle = async () => {
 
 test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-end", async () => {
   const gen = deferredGenerate();
-  const { ctx, addedTools, hooks, disposed } = fakeCtx({
+  const { ctx, addedTools, hooks, toolHooks, disposed } = fakeCtx({
     options: { dbPath: ":memory:", project: "proj-x", reflectThrottleMs: 0 },
     generate: gen.generate,
     contexts: { sA: [USER_MSG, ASSISTANT_MSG] },
@@ -90,6 +95,7 @@ test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-en
 
   assert.deepEqual(addedTools.map((t) => t.name), ["brain_search", "brain_get", "brain_link"]);
   assert.deepEqual([...hooks.keys()].sort(), ["context", "experimental.idle"]);
+  assert.ok(toolHooks.has("execute.after"), "hook di acquisizione selettiva registrato");
 
   // 1) Contesto con db vuoto → nessuna iniezione (cache null, prefisso stabile)
   const systemB: Array<{ type: string; text: string }> = [];
@@ -140,6 +146,7 @@ test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-en
   // 6) Dispose: tutte le registration scaricate
   await wiring.dispose();
   assert.ok(disposed.includes("tool"));
+  assert.ok(disposed.includes("tool.execute.after"));
   assert.ok(disposed.includes("context"));
   assert.ok(disposed.includes("experimental.idle"));
 });
@@ -190,6 +197,41 @@ test("wireBrain: autoReflect false → resta solo l'hook context", async () => {
   const { ctx, hooks } = fakeCtx({ options: { dbPath: ":memory:", autoReflect: false } });
   const wiring = await wireBrain(ctx, { config: {} });
   assert.deepEqual([...hooks.keys()], ["context"]);
+  await wiring.dispose();
+});
+
+test("wireBrain: autoCapture false → nessun hook execute.after", async () => {
+  const { ctx, toolHooks } = fakeCtx({ options: { dbPath: ":memory:", autoCapture: false } });
+  const wiring = await wireBrain(ctx, { config: {} });
+  assert.equal(toolHooks.size, 0);
+  await wiring.dispose();
+});
+
+test("wireBrain: captureTools custom → l'hook usa la allowlist configurata", async () => {
+  const { ctx, toolHooks } = fakeCtx({
+    options: { dbPath: ":memory:", captureTools: ["read"], captureMaxChars: 100 },
+  });
+  const wiring = await wireBrain(ctx, { config: {} });
+  assert.ok(toolHooks.has("execute.after"));
+  // L'hook cattura read e ignora un tool fuori allowlist.
+  toolHooks.get("execute.after")!({
+    tool: "read",
+    sessionID: "sX",
+    messageID: "msgX",
+    id: "callX",
+    input: { filePath: "docs/esp32.md" },
+    status: "completed",
+    result: { content: "Contenuto del manual ESP32." },
+  });
+  toolHooks.get("execute.after")!({
+    tool: "bash",
+    sessionID: "sX",
+    messageID: "msgY",
+    id: "callY",
+    input: { command: "ls" },
+    status: "completed",
+    result: { content: "output" },
+  });
   await wiring.dispose();
 });
 

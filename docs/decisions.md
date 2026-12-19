@@ -376,3 +376,88 @@ tutta la sessione) — accettato per la stabilità del prefisso; i tool
 il throttle non opera (opzione ammessa per test/uso intensivo). Il log del
 trigger va su stderr solo per errori (i run ok sono nel db): il plugin non
 inquina l'output della sessione.
+
+> **Aggiornato da D17**: il contatore delta non è più solo in memoria — è
+> persistito in `reflect_checkpoints` e il transcript del pass è incrementale
+> (solo il nuovo + coda di contesto), non integrale.
+
+## D16 — Acquisizione selettiva dei contenuti tool: allowlist, dedup, filtro segreti
+
+**Contesto.** Il transcript della riflessione è volutamente leggero (solo
+traiettoria, D14): i contenuti documentali letti dai tool (file, skill, pagine
+web) non ci sono. Ma sono la materia prima più ricca per le memorie: senza di
+essi la riflessione non può trasformare contenuti documentali in conoscenza
+associata. Catturare tutto è la risposta sbagliata: rumore, costo, e rischio di
+persistere credenziali.
+
+**Decisione.** Acquisizione **selettiva** nel guscio plugin (`src/plugin/capture.ts`
++ `src/core/acquisition.ts`, schema v4 `acquired_content`):
+
+- allowlist di tool documentali (`read`, `skill`, `webfetch`, `fetch`;
+  configurabile via `captureTools`), hook `tool.execute.after`;
+- ogni cattura ha provenienza completa: `sourceKind` (file/skill/url/text),
+  `sourceRef` (path, nome skill, url), `location` (es. `L10-40`), `toolName`,
+  `messageId`/`toolCallId`;
+- estratto **troncato** alla testa (`captureMaxChars`, default 4000): il modello
+  assimila, non archivia documenti interi;
+- **dedup** per (sessione, hash sha256 del contenuto): ri-catture incrementano
+  `times_captured` invece di duplicare righe;
+- **filtro segreti** (`containsSecrets`: chiavi private, `sk-`/`ghp_`/token,
+  `api_key=`, bearer): estratto scartato prima della persistenza, log esplicito;
+- `edit`/`write` sulla stessa fonte marcano la riga `applied` (il contenuto è
+  stato effettivamente usato, non solo letto) — distinzione che la dottrina v2
+  usa per gli stati epistemici;
+- il hook è sincrono e **mai-throw**: un errore di cattura non deve mai rompere
+  la sessione host.
+
+**Razionale.** L'allowlist tiene fuori i tool di esecuzione (bash, grep): il loro
+valore per la riflessione è la traiettoria (già nel transcript), non il payload.
+Il dedup per hash tiene il db piccolo anche su sessioni lunghe. Il filtro
+segreti è deterministico e precede la persistenza: una credenziale non deve
+diventare memoria nemmeno transitoriamente. `applied` nasce da un segnale che il
+plugin già vede (l'edit sulla fonte) senza euristiche sul contenuto.
+
+**Conseguenze.** Limite: il filtro segreti è a pattern, non esaustivo — la
+dottrina v2 chiede comunque al modello di ignorare frammenti sensibili negli
+estratti (difesa in profondità). Limite: `sourceRef` è ciò che il tool dichiara
+(path relativo ecc.): la risoluzione fisica è rimandata al retrieval. Gli
+estratti pending si assimilano alla riflessione (D17), non immediatamente.
+
+## D17 — Riflessione incrementale con checkpoint persistiti e retrieval associativo
+
+**Contesto.** D15 teneva il contatore delta in memoria e mandava il transcript
+integrale a ogni pass: dopo un riavvio del plugin la sessione si rifletteva
+daccapo (costo, duplicazione) e il pass era "cieco" rispetto a ciò che il brain
+sa già e rispetto ai contenuti tool acquisiti (D16).
+
+**Decisione.** Tre meccanismi, tutti nel core (testabili senza host):
+
+- **checkpoint persistiti** (`reflect_checkpoints`: `processed_count`,
+  `acquisition_seq`, `last_reflected_at`) scritti da `reflect()` nella **stessa
+  transazione** delle scritture derivate, avanzati solo a successo — stessa
+  disciplina del watermark di consolidamento (D13): un'interruzione lascia il
+  checkpoint dov'era, il retry riparte pulito;
+- **finestra incrementale** (`flattenWindow` nel trigger): al pass vanno solo i
+  messaggi significativi nuovi + una coda di contesto recente
+  (`contextMessages`, default 20) per interpretarli; il delta idle→idle lavora
+  sul conteggio totale, non sulla finestra; lo stato in memoria del trigger si
+  reinizializza dal checkpoint (riavvio = ripartenza, non re-elaborazione);
+- **retrieval associativo pre-riflessione**: la query dei messaggi utente
+  (`buildReflectQuery`) cerca il sottografo FTS5+BFS (`searchSubgraph`, progetto
+  = boost soft, mai esclusione) e il rendering va nel prompt come «Conoscenze
+  correlate»; gli estratti D16 pending (dall'`acquisition_seq` del checkpoint)
+  vanno nel prompt come materia da assimilare (regole nella dottrina v2).
+
+**Razionale.** Il costo del pass cresce con l'attività nuova, non con la durata
+della sessione. L'atomicità checkpoint+scritture rende la riflessione
+idempotente e riprendibili come il consolidamento. Il retrieval pre-pass
+riduce le duplicazioni alla fonte (il modello vede cosa sa già e propone al più
+un arco) e cross-progetto per costruzione (boost, non filtro).
+
+**Conseguenze.** Limite: i messaggi oltre la coda di contesto non sono mai
+rielaborati (accettato: il recente conta; il transcript integrale resta nel db
+host). Limite: `processed_count` conta i messaggi significativi, non i
+caratteri — una sessione con messaggi enormi può troncare alla coda. Il
+`acquisition_seq` assimila ogni estratto una volta sola per sessione: se il
+modello non ci fa niente, l'estratto non riappare (nessuna loop di
+riassimilazione).

@@ -20,9 +20,13 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   al primo turno, auto-riflessione a sessione idle (con guardie), tool
   `brain_search` / `brain_get` / `brain_link`, provider host via
   `ctx.experimental.generate` (zero configurazione).
+- **Estensione D16/D17** completata: acquisizione selettiva dei contenuti tool
+  (allowlist, dedup, filtro segreti, stato `applied`), riflessione incrementale
+  con checkpoint persistiti (schema v4), retrieval associativo pre-riflessione e
+  assimilazione degli estratti (dottrina v2).
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
-[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D15).
+[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D17).
 
 ## CLI
 
@@ -64,10 +68,19 @@ dentro OpenCode:
   è calcolato una volta per sessione e cacheato (anche il `null`): il prefisso del
   prompt resta stabile tra i turni (prompt-cache del provider).
 - **Auto-riflessione** (hook `experimental.idle`): a sessione idle il transcript
-  diventa memorie via `reflect()` — validate-then-write, archi `proposed`. Tre
-  guardie: una riflessione per sessione alla volta (`inFlight`), throttle temporale
-  (default 5 min, vale **anche** in caso di fallimento), delta messaggi (il
-  contatore avanza solo a successo: un pass fallito riprova sullo stesso transcript).
+  **nuovo** (finestra incrementale + coda di contesto) diventa memorie via
+  `reflect()` — validate-then-write, archi `proposed`. Il pass vede anche il
+  sottografo associativo recuperato dalla query della sessione (boost soft, mai
+  esclusione) e gli estratti tool non ancora assimilati. Tre guardie: una
+  riflessione per sessione alla volta (`inFlight`), throttle temporale (default
+  5 min, vale **anche** in caso di fallimento), delta messaggi (il contatore
+  avanza solo a successo ed è **persistito** in `reflect_checkpoints`: al
+  riavvio la sessione riparte dal checkpoint, senza duplicare).
+- **Acquisizione selettiva** (hook `tool.execute.after`, D16): i tool
+  `read`/`skill`/`webfetch`/`fetch` (allowlist configurabile) lasciano un
+  estratto troncato in `acquired_content`, deduplicato per (sessione, hash) e
+  scartato se contiene segreti; `edit`/`write` sulla stessa fonte lo marcano
+  `applied`.
 - **Tool**: `brain_search` (FTS5 + espansione BFS), `brain_get` (memoria completa +
   archi), `brain_link` (proposta arco con provenienza `manual`, stato `proposed`).
 - **Provider**: config `~/.brain/config.json` (openai-compat) → modello host via
@@ -100,6 +113,12 @@ errore esplicito, mai default silenziosi):
 | `autoReflect` | `true` | riflessione automatica a sessione idle |
 | `reflectThrottleMs` | `300000` | intervallo minimo tra due riflessioni della stessa sessione |
 | `project` | progetto OpenCode | scope di progetto delle memorie prodotte |
+| `autoCapture` | `true` | acquisizione selettiva dei contenuti tool (D16) |
+| `captureTools` | `read, skill, webfetch, fetch` | allowlist dei tool documentali da catturare |
+| `captureMaxChars` | `4000` | limite di caratteri per estratto acquisito |
+| `reflectMaxSeeds` | `8` | retrieval pre-riflessione: seed FTS massimi |
+| `reflectMaxHops` | `2` | retrieval pre-riflessione: profondità BFS sugli archi |
+| `reflectBudgetTokens` | `2000` | retrieval pre-riflessione: budget token del sottografo |
 
 ## Sviluppo
 
@@ -112,5 +131,5 @@ errore esplicito, mai default silenziosi):
 
 - [docs/plan.md](docs/plan.md) — piano di progetto confermato (obiettivo, modello dati, fasi)
 - [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md) — decisione sul riuso di acp-kernel
-- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v1)
-- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D15)
+- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v2)
+- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D17)

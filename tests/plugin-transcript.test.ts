@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_QUERY_MAX_CHARS,
   MAX_TRANSCRIPT_CHARS,
+  buildReflectQuery,
   extractFirstUserText,
   flattenTranscript,
+  flattenWindow,
 } from "../src/plugin/transcript.ts";
 
 test("flattenTranscript: utente, testo assistant e tool; il resto è saltato", () => {
@@ -69,6 +72,72 @@ test("flattenTranscript: spazzatura ignorata", () => {
 
 test("flattenTranscript: il cap di default è 100k caratteri", () => {
   assert.equal(MAX_TRANSCRIPT_CHARS, 100_000);
+});
+
+test("flattenWindow: salta i primi N significativi, il conteggio è sempre totale", () => {
+  const messages = [
+    { type: "user", text: "uno" },
+    { type: "assistant", content: [{ type: "text", text: "risposta-uno" }] },
+    { type: "user", text: "due" },
+    { type: "assistant", content: [{ type: "text", text: "risposta-due" }] },
+  ];
+  const full = flattenWindow(messages, 0);
+  assert.equal(full.messageCount, 4);
+  assert.equal(full.transcript, "user: uno\nassistant: risposta-uno\nuser: due\nassistant: risposta-due");
+
+  // Dalla coda: solo gli ultimi 2 significativi, messageCount invariato.
+  const tail = flattenWindow(messages, 2);
+  assert.equal(tail.transcript, "user: due\nassistant: risposta-due");
+  assert.equal(tail.messageCount, 4, "il delta idle→idle lavora sul totale, non sulla finestra");
+
+  // Oltre la fine: finestra vuota ma conteggio intatto.
+  const none = flattenWindow(messages, 9);
+  assert.equal(none.transcript, "");
+  assert.equal(none.messageCount, 4);
+
+  // I non-significativi non consumano posti nella finestra.
+  const withNoise = [
+    { type: "system", text: "x" },
+    { type: "user", text: "uno" },
+    { type: "reasoning" },
+    { type: "user", text: "due" },
+  ];
+  const windowed = flattenWindow(withNoise, 1);
+  assert.equal(windowed.transcript, "user: due");
+  assert.equal(windowed.messageCount, 2);
+});
+
+test("flattenWindow: il troncamento vale sulla finestra prodotta", () => {
+  const messages = [
+    { type: "user", text: "a".repeat(50) },
+    { type: "user", text: "b".repeat(50) },
+  ];
+  const { transcript, truncated, messageCount } = flattenWindow(messages, 1, 10);
+  assert.equal(truncated, true);
+  assert.equal(transcript, "b".repeat(10));
+  assert.equal(messageCount, 2);
+});
+
+test("buildReflectQuery: testi utente concatenati, il resto ignorato", () => {
+  const messages = [
+    { type: "system", text: "rumore" },
+    { type: "user", text: "come funziona X?" },
+    { type: "assistant", content: [{ type: "text", text: "esito" }] },
+    { type: "user", text: "e Y?" },
+    { type: "user", text: "   " },
+  ];
+  assert.equal(buildReflectQuery(messages), "come funziona X?\ne Y?");
+});
+
+test("buildReflectQuery: nessun messaggio utente → null; cap a maxChars", () => {
+  assert.equal(buildReflectQuery([{ type: "assistant", content: [] }]), null);
+  assert.equal(buildReflectQuery([]), null);
+  assert.equal(buildReflectQuery([null, 42, "str"]), null);
+
+  const long = "x".repeat(100);
+  const query = buildReflectQuery([{ type: "user", text: long }], 30);
+  assert.equal(query, "x".repeat(30));
+  assert.equal(DEFAULT_QUERY_MAX_CHARS, 2_000);
 });
 
 test("extractFirstUserText: text part del primo messaggio utente, concatenati", () => {

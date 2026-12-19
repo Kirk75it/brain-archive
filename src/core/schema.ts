@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 interface Migration {
   version: number;
@@ -193,6 +193,57 @@ export const MIGRATIONS: Migration[] = [
           SELECT MIN(rowid) FROM aliases GROUP BY lower(text), memory_id
         );
         CREATE UNIQUE INDEX idx_aliases_text_memory ON aliases(lower(text), memory_id);
+      `);
+    },
+  },
+  {
+    version: 4,
+    up: (db) => {
+      // Acquisizione selettiva dei contenuti dei tool (D16) + checkpoint di
+      // riflessione persistito per sessione (D17).
+      //
+      // `acquired_content`: estratti documentali (file letti, skill, pagine)
+      // catturati dagli hook dei tool — mai l'output completo indiscriminato.
+      // Dedup per (sessione, hash del contenuto): lo stesso file riletto nella
+      // stessa sessione conta una volta sola (`times_captured`). `status`
+      // distingue letto (`read`) da applicato (`applied`, su edit/write sulla
+      // stessa fonte); la verifica epistemica resta nel lifecycle delle
+      // memorie (assi `epistemic`), non qui.
+      //
+      // `reflect_checkpoints`: progresso della riflessione incrementale per
+      // sessione — messaggi significativi già riflessi e ultimo seq di
+      // `acquired_content` assimilato. Sopravvive ai riavvii del plugin;
+      // avanza solo dentro la transazione di scrittura di `reflect()` (mai
+      // prima del completamento effettivo).
+      db.exec(`
+        CREATE TABLE acquired_content (
+          id             TEXT PRIMARY KEY,        -- acN, mai riutilizzato
+          session_id     TEXT NOT NULL,
+          message_id     TEXT,                    -- messaggio di origine (se noto)
+          tool_call_id   TEXT,                    -- Tool.CallID della chiamata
+          tool_name      TEXT NOT NULL,
+          source_kind    TEXT NOT NULL CHECK (source_kind IN ('file','skill','url','text')),
+          source_ref     TEXT NOT NULL,           -- path / id skill / URL
+          location       TEXT,                    -- posizione (es. "offset-limit")
+          content        TEXT NOT NULL,           -- estratto, con limite di dimensione
+          content_hash   TEXT NOT NULL,           -- sha256 dell'estratto (dedup)
+          status         TEXT NOT NULL DEFAULT 'read' CHECK (status IN ('read','applied')),
+          times_captured INTEGER NOT NULL DEFAULT 1,
+          created_at     INTEGER NOT NULL,
+          updated_at     INTEGER NOT NULL,
+          UNIQUE (session_id, content_hash)
+        );
+
+        CREATE INDEX idx_acquired_session ON acquired_content(session_id);
+        CREATE INDEX idx_acquired_hash    ON acquired_content(content_hash);
+
+        CREATE TABLE reflect_checkpoints (
+          session_id      TEXT PRIMARY KEY,
+          processed_count INTEGER NOT NULL DEFAULT 0,  -- messaggi significativi già riflessi
+          acquisition_seq INTEGER NOT NULL DEFAULT 0,  -- ultimo seq acquired_content assimilato
+          last_reflected_at INTEGER,
+          updated_at      INTEGER NOT NULL
+        );
       `);
     },
   },
