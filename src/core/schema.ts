@@ -6,6 +6,13 @@
  * - fold = mark inattivo + arco `supersedes`, mai cancellazione fisica
  * - provenienza su ogni scrittura (JSON `{sessionId, sourceRefs[], mode, provider, runId, capturedAt}`)
  *
+ * Modello a due assi ortogonali (precisazione dell'operatore, 2026-12-19):
+ * - `epistemic` — QUANTO è affidabile una conoscenza:
+ *   observed | inferred | hypothesis | verified | disputed | refuted
+ * - `lifecycle` — COSA è successo alla memoria: active | superseded | merged
+ *   Una memoria può essere `refuted` e restare `active`: un tentativo fallito è
+ *   un'esperienza verificata e utile da conservare. Smentita ≠ disattivazione.
+ *
  * Storage: single-file SQLite via `node:sqlite` (zero dipendenze runtime), FTS5
  * per i seed di retrieval. I tag (`project`, `repo`, `domain`, `tags`) sono filtri,
  * non confini: nessuna partizione fisica per progetto/dominio.
@@ -15,14 +22,14 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 interface Migration {
   version: number;
   up: (db: DatabaseSync) => void;
 }
 
-const MIGRATIONS: Migration[] = [
+export const MIGRATIONS: Migration[] = [
   {
     version: 1,
     up: (db) => {
@@ -133,6 +140,40 @@ const MIGRATIONS: Migration[] = [
             VALUES ('delete', old.rowid, old.text);
           INSERT INTO aliases_fts(rowid, text) VALUES (new.rowid, new.text);
         END;
+      `);
+    },
+  },
+  {
+    version: 2,
+    up: (db) => {
+      // Separa stato epistemico e ciclo di vita (due assi ortogonali).
+      // Mapping dagli stati storici v1: le smentite RESTANO active — il ciclo di
+      // vita descrive cosa è successo alla memoria, non quanto è affidabile il
+      // suo contenuto.
+      db.exec(`
+        ALTER TABLE memories ADD COLUMN epistemic TEXT NOT NULL DEFAULT 'observed'
+          CHECK (epistemic IN ('observed','inferred','hypothesis','verified','disputed','refuted'));
+        ALTER TABLE memories ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'active'
+          CHECK (lifecycle IN ('active','superseded','merged'));
+
+        UPDATE memories SET
+          epistemic = CASE status
+            WHEN 'candidate' THEN 'hypothesis'
+            WHEN 'confirmed' THEN 'verified'
+            WHEN 'refuted'   THEN 'refuted'
+            ELSE 'hypothesis'
+          END,
+          lifecycle = CASE status
+            WHEN 'superseded' THEN 'superseded'
+            WHEN 'merged'     THEN 'merged'
+            ELSE 'active'
+          END;
+
+        DROP INDEX idx_memories_status;
+        ALTER TABLE memories DROP COLUMN status;
+
+        CREATE INDEX idx_memories_epistemic ON memories(epistemic);
+        CREATE INDEX idx_memories_lifecycle ON memories(lifecycle);
       `);
     },
   },

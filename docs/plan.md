@@ -29,7 +29,7 @@ condivisa — non un archivio di transcript, ma un grafo di conoscenze con prove
 
 | Tabella | Contenuto |
 |---|---|
-| `memories` | id (mai riutilizzato), tipo, contenuto, stato epistemico, tag/metadata |
+| `memories` | id (mai riutilizzato), tipo, contenuto, stato epistemico, lifecycle, tag/metadata |
 | `edges` | from→to, etichetta relazione libera, stato, provenienza, lineage |
 | `aliases` | testo (nomi, concetti, soprannomi) → memory_id |
 | `verifications` | memoria, verdetto `confirm\|refute\|update`, refs evento, run id |
@@ -39,13 +39,23 @@ condivisa — non un archivio di transcript, ma un grafo di conoscenze con prove
 **Tipi di memoria**: `experience | knowledge | outcome | error` (+ estensioni
 `procedure`, `preference`).
 
-**Stati epistemici:**
-- Memoria: `candidate` (ipotesi, una osservazione) → `confirmed` (verificata da
-  esperienza successiva) / `refuted` (smentita, resta con provenienza) /
-  `superseded` (sostituita: arco `supersedes` + lineage) / `merged` (fusa: fold)
-- Arco: `proposed` (associazione suggerita dal modello, non confermata) →
-  `supported` (supportata da esperienza/verifica) / `rejected` (respinta esplicitamente)
-  / `retracted` (rollback di un fold o di una riorganizzazione)
+**Due assi ortogonali per memoria** (separazione stato epistemico / ciclo di vita):
+- *Stato epistemico* — quanto è affidabile la conoscenza:
+  `observed` (visto direttamente) | `inferred` (derivato) | `hypothesis` (ipotesi) |
+  `verified` (verificata da esperienza) | `disputed` (evidenze in conflitto) |
+  `refuted` (smentita: resta consultabile con provenienza)
+- *Ciclo di vita* — cosa è successo alla memoria: `active` | `superseded`
+  (arco `supersedes` + lineage) | `merged` (fold, arco `merged-into`)
+- Gli assi sono indipendenti: una memoria può essere `refuted` e restare `active`
+  (un tentativo fallito è un'esperienza verificata e utile da conservare).
+  Il lifecycle cambia solo tramite operazioni di fold (`supersede`/`merge`/`restore`),
+  mai tramite verifiche.
+
+**Stati degli archi** (vocabolario controllato, etichette libere):
+`proposed` (associazione suggerita dal modello, non confermata) →
+`supported` (supportata da esperienza/verifica; i fold la generano nativamente) /
+`rejected` (respinta esplicitamente) / `retracted` (rollback di un fold o di una
+riorganizzazione)
 
 **Relazioni**: etichette libere (il modello ha libertà propositiva) con vocabolario
 suggerito (`relates | part-of | caused | contradicts | example-of | verified-by |

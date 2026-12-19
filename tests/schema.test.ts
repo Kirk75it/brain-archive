@@ -3,8 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
-import { allocateId, migrate, openBrain, SCHEMA_VERSION } from "../src/core/schema.ts";
+import { DatabaseSync } from "node:sqlite";
+import {
+  allocateId,
+  migrate,
+  openBrain,
+  MIGRATIONS,
+  SCHEMA_VERSION,
+} from "../src/core/schema.ts";
 
 function tableNames(db: DatabaseSync): string[] {
   const rows = db
@@ -21,6 +27,11 @@ function schemaVersion(db: DatabaseSync): number {
     .prepare(`SELECT value FROM meta WHERE key = 'schema_version'`)
     .get() as { value: string };
   return Number(row.value);
+}
+
+function columnNames(db: DatabaseSync, table: string): string[] {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.map((r) => r.name);
 }
 
 test("migrate crea tutte le tabelle e registra la versione", () => {
@@ -40,6 +51,10 @@ test("migrate crea tutte le tabelle e registra la versione", () => {
     assert.ok(names.includes(t), `tabella mancante: ${t}`);
   }
   assert.equal(schemaVersion(db), SCHEMA_VERSION);
+  const cols = columnNames(db, "memories");
+  assert.ok(cols.includes("epistemic"), "colonna epistemic presente (v2)");
+  assert.ok(cols.includes("lifecycle"), "colonna lifecycle presente (v2)");
+  assert.ok(!cols.includes("status"), "colonna status rimossa in v2");
 });
 
 test("migrate è idempotente", () => {
@@ -58,13 +73,64 @@ test("allocateId è monotono e per prefisso, senza riutilizzi", () => {
   assert.equal(allocateId(db, "m"), "m3");
 });
 
+test("default v2: epistemic=observed, lifecycle=active", () => {
+  const db = openBrain();
+  const id = allocateId(db, "m");
+  db.prepare(
+    `INSERT INTO memories (id, kind, content, provenance, created_at, updated_at)
+     VALUES (?, 'experience', 'x', '{}', 0, 0)`,
+  ).run(id);
+  const row = db
+    .prepare(`SELECT epistemic, lifecycle FROM memories WHERE id = ?`)
+    .get(id) as { epistemic: string; lifecycle: string };
+  assert.equal(row.epistemic, "observed");
+  assert.equal(row.lifecycle, "active");
+});
+
+test("migrazione v1→v2 mappa gli stati storici sui due assi ortogonali", () => {
+  // Ricostruisce un DB v1 (schema storico) con tutti e cinque gli stati,
+  // poi aplica migrate() e verifica il mapping. Il caso chiave: `refuted`
+  // resta `active` — smentita ≠ disattivazione.
+  const db = new DatabaseSync(":memory:");
+  MIGRATIONS[0]!.up(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  db.prepare(`INSERT INTO meta (key, value) VALUES ('schema_version', '1')`).run();
+  const ins = db.prepare(
+    `INSERT INTO memories (id, kind, status, content, provenance, created_at, updated_at)
+     VALUES (?, 'knowledge', ?, 'x', '{}', 0, 0)`,
+  );
+  ins.run("m1", "candidate");
+  ins.run("m2", "confirmed");
+  ins.run("m3", "refuted");
+  ins.run("m4", "superseded");
+  ins.run("m5", "merged");
+
+  const result = migrate(db);
+  assert.equal(result, 2);
+  assert.equal(schemaVersion(db), 2);
+
+  const rows = db
+    .prepare(`SELECT id, epistemic, lifecycle FROM memories ORDER BY id`)
+    .all() as { id: string; epistemic: string; lifecycle: string }[];
+  // Le righe node:sqlite hanno prototype null: spread in oggetti plain per deepStrictEqual.
+  const byId = new Map(rows.map((r) => [r.id, { ...r }]));
+  assert.deepEqual(byId.get("m1"), { id: "m1", epistemic: "hypothesis", lifecycle: "active" });
+  assert.deepEqual(byId.get("m2"), { id: "m2", epistemic: "verified", lifecycle: "active" });
+  assert.deepEqual(byId.get("m3"), { id: "m3", epistemic: "refuted", lifecycle: "active" });
+  assert.deepEqual(byId.get("m4"), { id: "m4", epistemic: "hypothesis", lifecycle: "superseded" });
+  assert.deepEqual(byId.get("m5"), { id: "m5", epistemic: "hypothesis", lifecycle: "merged" });
+
+  assert.ok(!columnNames(db, "memories").includes("status"), "colonna status rimossa");
+  db.close();
+});
+
 test("i trigger FTS5 tengono l'indice allineato al contenuto", () => {
   const db = openBrain();
   const id = allocateId(db, "m");
   const now = Date.now();
   db.prepare(
-    `INSERT INTO memories (id, kind, status, content, provenance, created_at, updated_at)
-     VALUES (?, 'knowledge', 'candidate', ?, '{}', ?, ?)`,
+    `INSERT INTO memories (id, kind, content, provenance, created_at, updated_at)
+     VALUES (?, 'knowledge', ?, '{}', ?, ?)`,
   ).run(id, "the operator prefers dense plans", now, now);
 
   let hits = db
@@ -92,8 +158,8 @@ test("gli alias sono indicizzati FTS5", () => {
   const now = Date.now();
   const memId = allocateId(db, "m");
   db.prepare(
-    `INSERT INTO memories (id, kind, status, content, provenance, created_at, updated_at)
-     VALUES (?, 'knowledge', 'candidate', 'una memoria di prova', '{}', ?, ?)`,
+    `INSERT INTO memories (id, kind, content, provenance, created_at, updated_at)
+     VALUES (?, 'knowledge', 'una memoria di prova', '{}', ?, ?)`,
   ).run(memId, now, now);
   const aliasId = allocateId(db, "a");
   db.prepare(`INSERT INTO aliases (id, text, memory_id, created_at) VALUES (?, ?, ?, ?)`).run(
@@ -123,17 +189,25 @@ test("le foreign keys sono applicate", () => {
   }, /FOREIGN KEY/i);
 });
 
-test("vincoli CHECK su kind e status", () => {
+test("vincoli CHECK su kind, epistemic e lifecycle", () => {
   const db = openBrain();
   const now = Date.now();
   const ins = db.prepare(
-    `INSERT INTO memories (id, kind, status, content, provenance, created_at, updated_at)
-     VALUES (?, ?, ?, 'x', '{}', ?, ?)`,
+    `INSERT INTO memories (id, kind, epistemic, lifecycle, content, provenance, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'x', '{}', ?, ?)`,
   );
   const id = allocateId(db, "m");
-  assert.throws(() => ins.run(id, "tipo-errato", "candidate", now, now), /CHECK/i);
+  assert.throws(() => ins.run(id, "tipo-errato", "observed", "active", now, now), /CHECK/i);
   const id2 = allocateId(db, "m");
-  assert.throws(() => ins.run(id2, "knowledge", "stato-errato", now, now), /CHECK/i);
+  assert.throws(
+    () => ins.run(id2, "knowledge", "stato-errato", "active", now, now),
+    /CHECK/i,
+  );
+  const id3 = allocateId(db, "m");
+  assert.throws(
+    () => ins.run(id3, "knowledge", "observed", "stato-errato", now, now),
+    /CHECK/i,
+  );
 });
 
 test("WAL attivo su database file", () => {
