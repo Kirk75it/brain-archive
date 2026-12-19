@@ -402,3 +402,97 @@ export function listAcquisitions(db: BrainDb, sessionId: string): AcquiredConten
     return { ...ac, status: sessionStatus(db, ac.id, sessionId) };
   });
 }
+
+/** Come un contenuto acquisito è stato usato nella sessione (criticità 5, D22). */
+export type AcquisitionUsageClassification = "consulted" | "used" | "applied" | "verified";
+
+/**
+ * Una classificazione d'uso con i riferimenti alle prove che la giustificano.
+ * È evidenza grezza, NON uno stato epistemico: il lifecycle delle memorie
+ * resta l'unica via di promozione (D2/D6).
+ */
+export interface AcquisitionUsage {
+  id: string;
+  acquisitionId: string;
+  classification: AcquisitionUsageClassification;
+  /** Citazioni brevi dal transcript (obbligatorie per used/applied/verified). */
+  evidence: string[];
+  /** Run di riflessione che ha prodotto la classificazione (`null`: manuale). */
+  runId: string | null;
+  sessionId: string;
+  createdAt: number;
+}
+
+function parseEvidence(value: unknown): string[] {
+  if (typeof value !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Registra la classificazione d'uso di un contenuto acquisito. Chiamata da
+ * `reflect()` dentro la transazione di scrittura del batch (una riga per
+ * classificazione proposta dal modello, validata prima — D12/D22). Non tocca
+ * stati epistemici: è prova tracciata con run e sessione di origine.
+ */
+export function recordAcquisitionUsage(
+  db: BrainDb,
+  input: {
+    acquisitionId: string;
+    classification: AcquisitionUsageClassification;
+    evidence: readonly string[];
+    runId?: string | null;
+    sessionId: string;
+  },
+): AcquisitionUsage {
+  if (!input.acquisitionId?.trim()) {
+    throw new Error("recordAcquisitionUsage: acquisitionId obbligatorio");
+  }
+  if (!input.sessionId?.trim()) throw new Error("recordAcquisitionUsage: sessionId obbligatorio");
+  const id = allocateId(db, "au");
+  const createdAt = Date.now();
+  db.prepare(
+    `INSERT INTO acquired_usage (id, acquisition_id, classification, evidence, run_id, session_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.acquisitionId,
+    input.classification,
+    JSON.stringify([...input.evidence]),
+    input.runId ?? null,
+    input.sessionId,
+    createdAt,
+  );
+  return {
+    id,
+    acquisitionId: input.acquisitionId,
+    classification: input.classification,
+    evidence: [...input.evidence],
+    runId: input.runId ?? null,
+    sessionId: input.sessionId,
+    createdAt,
+  };
+}
+
+/** Storico delle classificazioni d'uso di un contenuto (dalla più vecchia). */
+export function listAcquisitionUsage(db: BrainDb, acquisitionId: string): AcquisitionUsage[] {
+  const rows = db
+    .prepare(
+      `SELECT * FROM acquired_usage WHERE acquisition_id = ?
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(acquisitionId) as SqlRow[];
+  return rows.map((row) => ({
+    id: String(row["id"]),
+    acquisitionId: String(row["acquisition_id"]),
+    classification: String(row["classification"]) as AcquisitionUsageClassification,
+    evidence: parseEvidence(row["evidence"]),
+    runId: str(row["run_id"]),
+    sessionId: String(row["session_id"]),
+    createdAt: Number(row["created_at"]),
+  }));
+}

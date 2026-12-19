@@ -10,11 +10,14 @@
  * - ogni memoria proposta è autocontenuta (leggibile senza il transcript);
  * - gli archi nascono `proposed`: il modello non si auto-certifica;
  * - le etichette di relazione sono libere (nessuna tassonomia imposta);
- * - l'output è JSON puro, validato prima di ogni scrittura nel DB.
+ * - l'output è JSON puro, validato prima di ogni scrittura nel DB;
+ * - la classificazione d'uso dei contenuti acquisiti (consultata/usata/
+ *   applicata/verificata) è evidenza tracciata con prove dal transcript,
+ *   mai uno stato epistemico (D22).
  */
 import type { LlmMessage } from "./provider.ts";
 
-export const DOCTRINE_VERSION = 2;
+export const DOCTRINE_VERSION = 3;
 
 /** Memoria esistente passata al modello come contesto/potenzi target di link. */
 export interface ContextMemory {
@@ -190,11 +193,33 @@ export function buildReflectMessages(input: {
     "- negli estratti acquisiti possono capitare credenziali o dati sensibili:",
     "  ignora quei frammenti e non proporli come memorie.",
     "",
+    "Classificazione d'uso dei contenuti acquisiti (sezione «Contenuti acquisiti»):",
+    "- per ogni estratto con un uso concreto nella sessione, aggiungi una voce a",
+    "  `acquisition_usage` usando l'id BASE dell'estratto (senza suffisso di parte:",
+    "  le voci `[parte k/n]` si classificano una volta sola, con l'id `acN`):",
+    "  - `consulted`: letto e considerato, senza effetti concreti sul lavoro;",
+    "  - `used`: usato concretamente (ha guidato una scelta o una produzione della",
+    "    sessione, es. un valore o una firma entrati nel codice);",
+    "  - `applied`: riflesso in un'implementazione (artefatti prodotti dalla",
+    "    sessione derivano da quell'estratto);",
+    "  - `verified`: applicato E verificato con prova osservabile NEL transcript",
+    "    (test eseguiti, risultati, output che mostrano il funzionamento);",
+    "- una procedura `applied` ma non testata NON è `verified`: la correttezza si",
+    "  verifica con prove osservabili, non si presume;",
+    "- `evidence`: citazioni brevi del transcript che giustificano la",
+    "  classificazione — obbligatorie e non vuote per `used`/`applied`/`verified`,",
+    "  facoltative per `consulted`;",
+    "- la classificazione NON cambia lo stato epistemico delle memorie: è evidenza",
+    "  conservata a parte (la promozione epistemica arriva dalle verifiche);",
+    "- nessun uso concreto oltre la lettura → nessuna voce: `acquisition_usage`",
+    "  assente o vuoto è la risposta normale.",
+    "",
     "Output: SOLO un oggetto JSON valido, nessun altro testo:",
     `{
   "memories": [ { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "..." } ],
   "edges": [ { "from": "new:0", "to": "m12", "relation": "..." } ],
-  "aliases": [ { "text": "...", "memory": "new:0" } ]
+  "aliases": [ { "text": "...", "memory": "new:0" } ],
+  "acquisition_usage": [ { "acquisition": "ac3", "classification": "consulted|used|applied|verified", "evidence": ["..."] } ]
 }`,
     OUTPUT_SCHEMA_REF.trimStart(),
     "- `tags` e `project` sono opzionali; `epistemic` opzionale (default `hypothesis`).",

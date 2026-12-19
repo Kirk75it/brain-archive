@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 export type BrainDb = DatabaseSync;
 
 /** Versione massima conosciuta dello schema (ultima migrazione applicata). */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 interface Migration {
   version: number;
@@ -341,6 +341,36 @@ export const MIGRATIONS: Migration[] = [
 
         DROP INDEX idx_acquired_hash;
         CREATE UNIQUE INDEX idx_acquired_hash ON acquired_content(content_hash);
+      `);
+    },
+  },
+  {
+    version: 6,
+    up: (db) => {
+      // Classificazione dell'uso dei contenuti acquisiti (criticità 5, D22):
+      // durante la riflessione il modello identifica quando un contenuto
+      // documentale è stato consultato / usato concretamente / applicato in
+      // un'implementazione / verificato con prova osservabile, e le prove che
+      // giustificano la classificazione (citazioni dal transcript) vengono
+      // conservate: «applicata ma non testata» non diventa «verificata».
+      //
+      // È evidenza GREZZA, non stato epistemico: il lifecycle delle memorie
+      // resta l'unica via di promozione epistemica (D2/D6). Una riga per
+      // classificazione proposta dal modello, validata prima della scrittura
+      // (D12) e tracciata al run di riflessione che l'ha prodotta.
+      db.exec(`
+        CREATE TABLE acquired_usage (
+          id             TEXT PRIMARY KEY,        -- auN, mai riutilizzato
+          acquisition_id TEXT NOT NULL REFERENCES acquired_content(id),
+          classification TEXT NOT NULL CHECK (classification IN ('consulted','used','applied','verified')),
+          evidence       TEXT NOT NULL,           -- JSON array di citazioni dal transcript
+          run_id         TEXT,                    -- run di riflessione che ha prodotto la classificazione
+          session_id     TEXT NOT NULL,
+          created_at     INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_acqusage_acq     ON acquired_usage(acquisition_id);
+        CREATE INDEX idx_acqusage_session ON acquired_usage(session_id);
       `);
     },
   },

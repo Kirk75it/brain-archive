@@ -1,8 +1,11 @@
 # Dottrina di riflessione e consolidamento
 
-Versione: **2** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
-parte del contratto con il modello ed è testata). La v2 aggiunge l'assimilazione
-dei contenuti acquisiti dai tool e il retrieval associativo pre-riflessione (D16/D17).
+Versione: **3** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
+parte del contratto con il modello ed è testata). La v3 aggiunge la
+classificazione dell'uso dei contenuti acquisiti (consultata/usata/applicata/
+verificata) con riferimenti alle prove (D22); la v2 aveva introdotto
+l'assimilazione dei contenuti acquisiti e il retrieval associativo
+pre-riflessione (D16/D17).
 
 Questo documento è la dottrina *umana*: cosa crede il sistema di stare facendo e
 perché. I prompt effettivi sono costruiti in `src/core/doctrine.ts`
@@ -37,11 +40,14 @@ lo valida, lo scrive atomicamente e lo traccia (run log, provenienza).
 ## Acquisizione selettiva e riflessione incrementale (v2)
 
 Il transcript viaggia leggero (traiettoria, mai payload dei tool — D14). I
-contenuti documentali arrivano per **acquisizione selettiva** (D16): i tool
-`read`/`skill`/`webfetch`/`fetch` (allowlist configurabile) lasciano un estratto
-troncato (default 4000 caratteri) in `acquired_content`, deduplicato per
-(sessione, hash); `edit`/`write` sulla stessa fonte la marcano `applied`. Il
-filtro segreti scarta gli estratti con credenziali note prima della persistenza.
+contenuti documentali arrivano per **acquisizione selettiva** (D16/D21): le
+categorie di cattura (`file-read` e `documentation` attive di default;
+`document-search` e `command-exec` opt-in; `file-modify` = marker di apply)
+lasciano un estratto limitato in `acquired_content` — il contenuto è
+deduplicato GLOBALE per hash mentre la provenienza vive in `acquired_source`
+(una riga per fonte/sessione/posizione, D19). Il filtro segreti scarta gli
+estratti con credenziali note prima della persistenza (best-effort: non è
+protezione completa — vedi README «Privacy e provider»).
 
 Il pass di riflessione (D17) riceve tre ingredienti, oltre al transcript:
 
@@ -66,6 +72,39 @@ Il progresso è **persistito** (`reflect_checkpoints`: `processed_count` +
 `acquisition_seq`, avanzati solo a successo nella stessa transazione delle
 scritture): al riavvio del plugin la sessione riparte dal checkpoint, senza
 rielaborare il transcript integrale e senza duplicare memorie o assimilazioni.
+L'assimilazione dei singoli estratti è tracciata per riga fonte
+(`acquired_source.assimilated_at`, D19): il pending è preciso e la ripresa dai
+batch è esatta (D18).
+
+## Classificazione dell'uso dei contenuti acquisiti (v3)
+
+La lettura non è applicazione, e l'applicazione non è verifica (criticità 5).
+Durante la riflessione il modello classifica l'uso concreto dei contenuti
+acquisiti e la classificazione viene conservata con le **prove** che la
+giustificano (`acquired_usage`, schema v6):
+
+- `consulted` — letto e considerato, senza effetti concreti sul lavoro;
+- `used` — usato concretamente nella sessione (es. un valore o una firma
+  entrati nel codice prodotto);
+- `applied` — riflesso in un'implementazione (artefatti della sessione
+  derivano da quell'estratto);
+- `verified` — applicato E verificato con prova osservabile nel transcript
+  (test eseguiti, risultati, output che mostrano il funzionamento).
+
+Regole:
+
+- `evidence` (citazioni brevi dal transcript) è obbligatoria e non vuota per
+  `used`/`applied`/`verified`, facoltativa per `consulted`;
+- una procedura **applicata ma non testata NON è verificata**: la correttezza
+  si verifica con prove osservabili, non si presume;
+- la classificazione è **evidenza grezza, non stato epistemico**: lo stato
+  epistemico delle memorie e il lifecycle restano gli unici assi di promozione
+  (D2/D6) — la classificazione non li tocca;
+- le voci riferiscono l'id BASE dell'estratto: le parti numerate `acN.pK` di
+  un estratto oversize (D18) si classificano una volta sola, sulla base `acN`;
+  ogni classificazione è validata (id presentato nel batch, vocabolario, prove
+  obbligatorie) e registrata dentro la transazione di scrittura, tracciata al
+  run di riflessione che l'ha prodotta.
 
 ## I due assi del modello dati
 
@@ -103,7 +142,10 @@ Riflessione — oggetto JSON puro:
     { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "..." }
   ],
   "edges": [ { "from": "new:0", "to": "m12", "relation": "..." } ],
-  "aliases": [ { "text": "...", "memory": "new:0" } ]
+  "aliases": [ { "text": "...", "memory": "new:0" } ],
+  "acquisition_usage": [
+    { "acquisition": "ac3", "classification": "applied", "evidence": ["..."] }
+  ]
 }
 ```
 
@@ -125,9 +167,11 @@ una memoria esistente listata nel contesto. Ogni memoria proposta deve essere
 
 L'output è validato **prima** di ogni scrittura: vocabolari per `kind` e
 `epistemic`, content non vuoto, ref risolvibili, relation non vuota, no
-self-edge, `evidence` nei seq del batch. Gli errori sono aggregati. Le scritture
-sono atomiche (una transazione per pass): output non validato o scrittura fallita
-a metà → ROLLBACK, run `error`, DB intatto.
+self-edge, `evidence` nei seq del batch, classificazioni d'uso con id
+estratto presentato nel batch e prove obbligatorie per
+`used`/`applied`/`verified`. Gli errori sono aggregati. Le scritture
+sono atomiche (una transazione per batch): output non validato o scrittura
+fallita a metà → ROLLBACK, run `error`, DB intatto.
 
 ## Consolidamento (D13)
 

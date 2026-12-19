@@ -22,6 +22,12 @@
  * presentati su più chiamate consecutive; checkpoint e scritture avanzano
  * per batch, così un errore fa ripartire il retry dal primo batch non
  * completato (idempotente e resistente ai riavvii).
+ *
+ * Classificazione d'uso dei contenuti acquisiti (issue 5, D22): il modello
+ * identifica quando un contenuto documentale è stato consultato/usato/
+ * applicato/verificato, con prove dal transcript; le classificazioni sono
+ * validate come il resto dell'output e registrate dentro la transazione del
+ * batch (`acquired_usage`) — evidenza grezza, non stato epistemico.
  */
 import type { BrainDb } from "./schema.ts";
 import type { LlmProvider } from "./provider.ts";
@@ -38,7 +44,12 @@ import { createEdge } from "./edges.ts";
 import { addAlias } from "./aliases.ts";
 import { listMemories } from "./memories.ts";
 import { renderSubgraph, searchSubgraph } from "./search.ts";
-import { listPendingAcquisitions, markSourcesAssimilated } from "./acquisition.ts";
+import {
+  listPendingAcquisitions,
+  markSourcesAssimilated,
+  recordAcquisitionUsage,
+  type AcquisitionUsageClassification,
+} from "./acquisition.ts";
 import type { EpistemicState, Memory, MemoryKind } from "./types.ts";
 
 const KINDS: readonly string[] = [
@@ -58,6 +69,9 @@ const EPISTEMICS: readonly string[] = [
   "disputed",
   "refuted",
 ];
+
+/** Vocabolario delle classificazioni d'uso (D22): consulted → used → applied → verified. */
+const USAGES: readonly string[] = ["consulted", "used", "applied", "verified"];
 
 export interface ReflectInput {
   /** Identificativo della sessione di origine (finisce in provenance e sources). */
@@ -109,6 +123,8 @@ export interface ReflectResult {
   retrievedMemories: number;
   /** Estratti acquisiti distinti assimilati in questo pass (0 se `acquisitions: false`). */
   acquisitionsProcessed: number;
+  /** Classificazioni d'uso registrate in questo pass (D22; 0 se il modello non ne ha proposte). */
+  usageRecorded: number;
   /** Batch in cui gli estratti sono stati partizionati (≥ 1: il transcript riflette sempre). */
   batches: number;
   stats: { memoriesCreated: number; edgesProposed: number; aliasesAdded: number };
@@ -159,26 +175,50 @@ interface RawAlias {
   memory: unknown;
 }
 
-function validateReflectOutput(db: BrainDb, parsed: unknown): {
+interface RawUsage {
+  acquisition: unknown;
+  classification: unknown;
+  evidence?: unknown;
+}
+
+function validateReflectOutput(
+  db: BrainDb,
+  parsed: unknown,
+  /** Id base degli estratti presentati nel batch: le classificazioni d'uso devono riferirli. */
+  presented?: ReadonlySet<string>,
+): {
   memories: RawMemory[];
   edges: RawEdge[];
   aliases: RawAlias[];
+  usages: RawUsage[];
   errors: string[];
 } {
   const errors: string[] = [];
   if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { memories: [], edges: [], aliases: [], errors: ["output: atteso un oggetto JSON"] };
+    return {
+      memories: [],
+      edges: [],
+      aliases: [],
+      usages: [],
+      errors: ["output: atteso un oggetto JSON"],
+    };
   }
   const obj = parsed as Record<string, unknown>;
   const memories = Array.isArray(obj["memories"]) ? (obj["memories"] as RawMemory[]) : [];
   const edges = Array.isArray(obj["edges"]) ? (obj["edges"] as RawEdge[]) : [];
   const aliases = Array.isArray(obj["aliases"]) ? (obj["aliases"] as RawAlias[]) : [];
+  const usages = Array.isArray(obj["acquisition_usage"])
+    ? (obj["acquisition_usage"] as RawUsage[])
+    : [];
   if (!Array.isArray(obj["memories"])) errors.push("output: `memories` mancante o non-array");
   if (obj["edges"] !== undefined && !Array.isArray(obj["edges"])) {
     errors.push("output: `edges` deve essere un array");
   }
   if (obj["aliases"] !== undefined && !Array.isArray(obj["aliases"])) {
     errors.push("output: `aliases` deve essere un array");
+  }
+  if (obj["acquisition_usage"] !== undefined && !Array.isArray(obj["acquisition_usage"])) {
+    errors.push("output: `acquisition_usage` deve essere un array");
   }
 
   memories.forEach((m, i) => {
@@ -252,7 +292,46 @@ function validateReflectOutput(db: BrainDb, parsed: unknown): {
     }
   });
 
-  return { memories, edges, aliases, errors };
+  usages.forEach((u, i) => {
+    if (u == null || typeof u !== "object") {
+      errors.push(`acquisition_usage[${i}]: atteso un oggetto`);
+      return;
+    }
+    const ref = typeof u.acquisition === "string" ? u.acquisition.trim() : "";
+    // Gli id di parte (acN.pK) si mappano sulla base (acN): la classificazione
+    // vale una volta sola per estratto, anche se è arrivata in parti.
+    const baseId = ref.replace(/\.p\d+$/, "");
+    if (!/^ac\d+$/.test(baseId)) {
+      errors.push(
+        `acquisition_usage[${i}].acquisition: "${String(u.acquisition)}" non è un id di estratto (acN o acN.pK)`,
+      );
+    } else if (presented && !presented.has(baseId)) {
+      errors.push(
+        `acquisition_usage[${i}].acquisition: estratto non presentato in questo batch: ${baseId}`,
+      );
+    }
+    if (typeof u.classification !== "string" || !USAGES.includes(u.classification)) {
+      errors.push(
+        `acquisition_usage[${i}].classification: "${String(u.classification)}" non valido (${USAGES.join("|")})`,
+      );
+    }
+    if (
+      u.evidence !== undefined &&
+      !(Array.isArray(u.evidence) && u.evidence.every((e) => typeof e === "string"))
+    ) {
+      errors.push(`acquisition_usage[${i}].evidence: atteso string[]`);
+    }
+    const evidence = Array.isArray(u.evidence)
+      ? (u.evidence as string[]).map((e) => e.trim()).filter((e) => e)
+      : [];
+    if (u.classification !== "consulted" && evidence.length === 0) {
+      errors.push(
+        `acquisition_usage[${i}]: \`evidence\` è obbligatoria e non vuota per "${String(u.classification)}"`,
+      );
+    }
+  });
+
+  return { memories, edges, aliases, usages, errors };
 }
 
 /**
@@ -348,6 +427,7 @@ export async function reflect(
   let aliasesCreated = 0;
   let acquisitionSeq = checkpoint.acquisitionSeq;
   const assimilatedIds = new Set<string>();
+  let usageRecorded = 0;
 
   for (let bi = 0; bi < batches.length; bi += 1) {
     const batch = batches[bi]!;
@@ -395,7 +475,14 @@ export async function reflect(
       throw err;
     }
 
-    const { memories, edges, aliases, errors } = validateReflectOutput(db, parsed);
+    // Gli id base degli estratti presentati in questo batch: le classificazioni
+    // d'uso del modello devono riferirli (le parti acN.pK si mappano sulla base).
+    const presentedIds = new Set(batch.map((b) => b.baseId));
+    const { memories, edges, aliases, usages, errors } = validateReflectOutput(
+      db,
+      parsed,
+      presentedIds,
+    );
     if (errors.length > 0) {
       endRun(db, run.id, { outcome: "error", stats: { errors, batch: bi + 1, batches: batches.length } });
       throw new Error(`reflect: output del modello non valido (batch ${bi + 1}/${batches.length}):\n- ${errors.join("\n- ")}`);
@@ -454,6 +541,22 @@ export async function reflect(
         const memoryId = /^new:\d+$/.test(a.memory as string) ? refMap.get(a.memory as string)! : (a.memory as string);
         addAlias(db, (a.text as string).trim(), memoryId);
       }
+
+      // Classificazioni d'uso (D22): registrate dentro la stessa transazione —
+      // ROLLBACK → nessuna resta; COMMIT → prova con provenienza run/sessione.
+      for (const u of usages) {
+        const baseId = String(u.acquisition).trim().replace(/\.p\d+$/, "");
+        recordAcquisitionUsage(db, {
+          acquisitionId: baseId,
+          classification: u.classification as AcquisitionUsageClassification,
+          evidence: Array.isArray(u.evidence)
+            ? (u.evidence as string[]).map((e) => e.trim()).filter((e) => e)
+            : [],
+          runId: run.id,
+          sessionId,
+        });
+      }
+      usageRecorded += usages.length;
 
       // Assimilazione per-singola-riga-fonte della sessione: gli estratti
       // presentati in questo batch sono marcati DENTRO la stessa transazione.
@@ -530,6 +633,7 @@ export async function reflect(
     aliasesCreated,
     retrievedMemories,
     acquisitionsProcessed: assimilatedIds.size,
+    usageRecorded,
     batches: batches.length,
     stats,
   };
