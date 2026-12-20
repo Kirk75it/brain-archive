@@ -686,3 +686,71 @@ al crescere della sessione (progresso lento ma onesto, throttle incluso). Un
 singolo messaggio > 100k caratteri può essere solo parzialmente riflessato:
 limite intrinseco del cap, documentato. La coda di contesto è ri-presentata a
 ogni pass: il modello la vede già consolidata nel contesto memorie.
+
+## D25 — Protocollo universale: core ≠ protocollo ≠ adattatori
+
+Le metodiche d'uso del brain sviluppate da Storming diventano patrimonio
+generale dell'ecosistema, non caratteristiche esclusive di un agente:
+`docs/protocol.md` definisce il contratto comportamentale (retrieval iniziale e
+durante il lavoro, retrieval associativo cross-dominio, valutazione epistemica,
+contributo alla memoria, gerarchie di stato) indipendente da modello, host e
+framework. Storming resta il primo adattatore articolato — con il suo
+comportamento esplorativo spontaneo — non il proprietario del protocollo; Build
+è l'adattatore operativo (retrieval nel lavoro di programmazione, priorità
+operative invariate).
+
+Regola di separazione: **logica generale nel core, comportamento d'uso nel
+protocollo, specificità di host/agente nell'adattatore**. Un nuovo agente si
+integra scrivendo un adattatore o usando CLI/core API
+(`docs/integrazione-esterna.md`), mai modificando il core o il protocollo.
+Nessun secondo server di inferenza: reflect/consolidate usano il modello host
+(plugin) o il provider configurato (`~/.brain/config.json`, openai-compat).
+Unico database condiviso: nessuna compartimentazione per agente (la provenienza
+tiene traccia di chi ha scritto cosa); future esigenze di isolamento richied
+rebbero una decisione esplicita.
+
+## D26 — Iniezione: macchina a stati con retry, bound ed esclusioni (fix)
+
+**Problema.** L'iniezione del plugin usava solo il primo messaggio utente come
+query e cacheava il risultato `null` come esito finale: un'SESSIONE CHE INIZIA
+SU UN TOPINGIONE POCO CHIRQIVA PERDEVAVA IL RETRIEVAL PER TUTTO IL RESTO DELLA
+SESSIONE (nemmeno quando il brain riempiva nel frattempo).
+
+**Correzione** (`src/plugin/inject-state.ts`, cablaggio in `index.ts`):
+
+- query = `buildTopicQuery`: primo messaggio utente (identità della sessione) +
+  i due più recenti (topic corrente), deduplicati, cap
+  `INJECTION_QUERY_MAX_CHARS = 500` (il MATCH FTS5 è un OR-join di token: query
+  lunghe = rumore; oltre il limite restano i caratteri finali);
+- un miss NON è cacheato: il turno successivo riprova (il db può essere cambiato
+  tra un turno e l'altro) — il vuoto non blocca più le ricerche successive;
+- bound: `injectionMaxSearches` (default 8, miss inclusi) e `injectionMaxUpdates`
+  (default 2), opzioni del plugin validate esplicitamente;
+- al cambio di topic (query ≠ `lastQuery`) nuova ricerca con `excludeIds` =
+  memorie già iniettate (`SearchOptions.excludeIds`, filtra seed ed espansione):
+  nessuna duplicazione incontrollata nel contesto;
+- hit cacheata + query invariata → push identico a ogni turno (prefisso stabile
+  per la prompt-cache del provider);
+- `autoInject: false` lascia intatti i tool di retrieval esplicito: le due
+  superfici restano separabili.
+
+**Razionale.** La ricerca esplicita via tool è sempre disponibile all'agente;
+l'iniezione automatica è un bonus con bound onesti, non un canale che può
+inquinare il prefisso o spammare il contesto.
+
+## D27 — CLI: `verify` e `capture`, superficie universale delle operazioni
+
+Il protocollo richiede che QUALSIASI agente possa: registrare verifiche
+(promozione/confutazione = scrittura tracciata con prove, mai automaticità) e
+acquisire contenuti documentali. La CLI li espone sopra le API core esistenti
+(`recordVerification`, `captureContent`), senza nuova logica:
+
+- `verify <id> <confirm|refute|update> <sourceRef...>` — sourceRefs obbligatorie
+  (la prova del verdetto), `--run` opzionale; transizioni come da D6;
+- `capture --session <s> --tool <t> --kind <file|skill|url|text> --ref <r>
+  [--location] [--message] [--tool-call] --content <testo|->` — dedup globale
+  per hash come da D19.
+
+Così un wrapper MCP o uno script di terze parti usa lo stesso core dei tool
+`brain_*` del plugin, senza dipendere da OpenCode (guida:
+`docs/integrazione-esterna.md`).

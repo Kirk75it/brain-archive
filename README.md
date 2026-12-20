@@ -31,9 +31,15 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   prove (D22, schema v6, dottrina v3), avanzamento per parte degli estratti
   multipart (D23, schema v7), finestra incrementale dal checkpoint con
   checkpoint onesto in troncatura (D24).
+- **Evoluzione «protocollo universale»** completata (D25–D27): il protocollo
+  d'uso è patrimonio generale dell'ecosistema ([docs/protocol.md](docs/protocol.md)),
+  non proprietà di un agente; iniezione con macchina a stati (retry su miss,
+  bound configurabili, esclusioni anti-duplicazione); CLI con `verify`/`capture`
+  come superficie universale delle operazioni epistemiche e di acquisizione;
+  guida per agenti esterni ([docs/integrazione-esterna.md](docs/integrazione-esterna.md)).
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
-[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D22).
+[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D27).
 
 ## CLI
 
@@ -44,6 +50,8 @@ node src/cli.ts status                 # statistiche del brain
 node src/cli.ts search "loom npu"      # seed FTS5 + espansione BFS
 node src/cli.ts get m1                 # memoria, alias, archi, verifiche
 node src/cli.ts link m1 m2 "caused by" # crea un arco proposed
+node src/cli.ts verify m1 confirm "sessione:s1#msg:3" # verifica tracciata (prove obbligatorie)
+node src/cli.ts capture --session s1 --tool read --kind file --ref docs/x.md --content "…"
 node src/cli.ts reflect --session s1 --transcript t.txt
 node src/cli.ts consolidate --session s1 --episodes eps.json
 ```
@@ -70,10 +78,12 @@ nessun secondo server, nessuna chiave.
 Il plugin (`src/plugin/`, parte server caricabile in `plugin/`) porta il brain
 dentro OpenCode:
 
-- **Iniezione** (hook `context`): al primo turno il messaggio utente diventa query
-  di retrieval e il sottografo associativo viene pushato nei system part. Il testo
-  è calcolato una volta per sessione e cacheato (anche il `null`): il prefisso del
-  prompt resta stabile tra i turni (prompt-cache del provider).
+- **Iniezione** (hook `context`): il topic della sessione (primo messaggio utente +
+  i due più recenti) diventa query di retrieval e il sottografo associativo viene
+  pushato nei system part. Un risultato vuoto non blocca le ricerche successive
+  (retry con bound); al cambio di topic il testo si aggiorna escludendo le memorie
+  già iniettate (nessuna duplicazione). Il testo cacheato tiene il prefisso del
+  prompt stabile tra i turni (prompt-cache del provider).
 - **Auto-riflessione** (hook `experimental.idle`): a sessione idle il transcript
   **nuovo** (finestra incrementale + coda di contesto) diventa memorie via
   `reflect()` — validate-then-write, archi `proposed`. Il pass vede anche il
@@ -130,6 +140,8 @@ errore esplicito, mai default silenziosi):
 | `reflectMaxSeeds` | `8` | retrieval pre-riflessione: seed FTS massimi |
 | `reflectMaxHops` | `2` | retrieval pre-riflessione: profondità BFS sugli archi |
 | `reflectBudgetTokens` | `2000` | retrieval pre-riflessione: budget token del sottografo |
+| `injectionMaxSearches` | `8` | iniezione: ricerche massime per sessione (miss inclusi) |
+| `injectionMaxUpdates` | `2` | iniezione: aggiornamenti massimi da cambio topic dopo la prima iniezione |
 
 ## Privacy e provider
 
@@ -141,7 +153,7 @@ non esce dalla macchina da solo.
 
 **Cosa viene inviato al modello.** Due flussi, entrambi espliciti:
 
-- *iniezione* (primo turno): il sottografo associativo recuperato localmente va
+- *iniezione* (topic della sessione): il sottografo associativo recuperato localmente va
   nei system part della sessione — lo vede il modello host, presso il provider
   che la sessione host usa già;
 - *riflessione/consolidamento* (`reflect`/`consolidate`, automatici a idle o
@@ -182,6 +194,9 @@ Mitigazioni: categorie strette (`captureCategories`), limiti più bassi
 ## Documenti
 
 - [docs/plan.md](docs/plan.md) — piano di progetto confermato (obiettivo, modello dati, fasi)
+- [docs/architettura.md](docs/architettura.md) — i tre livelli: core, protocollo, adattatori
+- [docs/protocol.md](docs/protocol.md) — Brain Protocol: metodologia d'uso per qualsiasi agente
+- [docs/integrazione-esterna.md](docs/integrazione-esterna.md) — integrare un agente non-OpenCode (core, CLI, wrapper MCP)
 - [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md) — decisione sul riuso di acp-kernel
-- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v3)
-- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D22)
+- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v4)
+- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D27)

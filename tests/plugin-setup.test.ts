@@ -97,7 +97,8 @@ test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-en
   assert.deepEqual([...hooks.keys()].sort(), ["context", "experimental.idle"]);
   assert.ok(toolHooks.has("execute.after"), "hook di acquisizione selettiva registrato");
 
-  // 1) Contesto con db vuoto → nessuna iniezione (cache null, prefisso stabile)
+  // 1) Contesto con db vuoto → nessuna iniezione (il miss NON viene cacheato:
+  //    al turno successivo la ricerca si riprova)
   const systemB: Array<{ type: string; text: string }> = [];
   await hooks.get("context")!({
     sessionID: "sB",
@@ -133,7 +134,8 @@ test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-en
   assert.match(systemC[0]!.text, /<brain-archive>/);
   assert.ok(systemC[0]!.text.includes("fatto X"));
 
-  // 5) sB ripete il contesto: la cache null regge (nessuna nuova query)
+  // 5) sB ripete il contesto DOPO che la memoria è stata riflessa: il miss
+  //    precedente non era un esito finale → la ricerca si riprova e ora inietta.
   const systemB2: Array<{ type: string; text: string }> = [];
   await hooks.get("context")!({
     sessionID: "sB",
@@ -141,7 +143,9 @@ test("wireBrain: tool, hook, riflessione idle e iniezione cacheata — end-to-en
     messages: [{ role: "user", content: [{ type: "text", text: "fatto X" }] }],
     system: systemB2,
   });
-  assert.equal(systemB2.length, 0);
+  assert.equal(systemB2.length, 1, "un risultato vuoto non blocca le ricerche successive");
+  assert.match(systemB2[0]!.text, /<brain-archive>/);
+  assert.ok(systemB2[0]!.text.includes("fatto X"));
 
   // 6) Dispose: tutte le registration scaricate
   await wiring.dispose();
@@ -238,4 +242,68 @@ test("wireBrain: captureTools custom → l'hook usa la allowlist configurata", a
 test("wireBrain: opzioni malformate → reject esplicito", async () => {
   const { ctx } = fakeCtx({ options: { dbPath: ":memory:", budgetTokens: -5 } });
   await assert.rejects(() => wireBrain(ctx, { config: {} }), /budgetTokens/);
+});
+
+test("wireBrain: cambio topic → nuovo retrieval che esclude le memorie già iniettate", async () => {
+  const reflectTwo = JSON.stringify({
+    memories: [
+      { kind: "knowledge", content: "alpha bravoCharlie" },
+      { kind: "knowledge", content: "delta echoFoxtrot" },
+    ],
+    edges: [],
+    aliases: [],
+  });
+  const gen = deferredGenerate();
+  const { ctx, hooks, addedTools } = fakeCtx({
+    options: { dbPath: ":memory:", project: "proj-x", reflectThrottleMs: 0 },
+    generate: gen.generate,
+    contexts: { sA: [USER_MSG, ASSISTANT_MSG] },
+  });
+  const wiring = await wireBrain(ctx, { config: {} });
+
+  // Una riflessione crea due memorie su topic distinti.
+  hooks.get("experimental.idle")!({ sessionID: "sA" });
+  await gen.entered;
+  gen.resolve(reflectTwo);
+  await settle();
+
+  const search = addedTools.find((t) => t.name === "brain_search")!;
+  const grabId = async (query: string): Promise<string> => {
+    const res = await search.execute({ query }, { sessionID: "chk" });
+    const m = res.content.match(/\[(m\d+)/);
+    assert.ok(m, `id non trovato per "${query}" — brain_search ha risposto: ${res.content.slice(0, 300)}`);
+    return m![1]!;
+  };
+  const idAlpha = await grabId("alpha bravoCharlie");
+  const idDelta = await grabId("delta echoFoxtrot");
+
+  // Turno 1: topic alpha → inietta solo la memoria alpha.
+  const sys1: Array<{ type: string; text: string }> = [];
+  await hooks.get("context")!({
+    sessionID: "sF",
+    model: null,
+    messages: [{ role: "user", content: [{ type: "text", text: "alpha bravoCharlie" }] }],
+    system: sys1,
+  });
+  assert.equal(sys1.length, 1);
+  assert.ok(sys1[0]!.text.includes(idAlpha));
+  assert.ok(!sys1[0]!.text.includes(idDelta));
+
+  // Turno 2: il topic cambia → nuova ricerca (esclude alpha) → inietta delta,
+  // senza duplicare la memoria già iniettata.
+  const sys2: Array<{ type: string; text: string }> = [];
+  await hooks.get("context")!({
+    sessionID: "sF",
+    model: null,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "alpha bravoCharlie" }] },
+      { role: "user", content: [{ type: "text", text: "delta echoFoxtrot" }] },
+    ],
+    system: sys2,
+  });
+  assert.equal(sys2.length, 1);
+  assert.ok(sys2[0]!.text.includes(idDelta), "il nuovo topic inietta la nuova memoria");
+  assert.ok(!sys2[0]!.text.includes(idAlpha), "la memoria già iniettata non è duplicata");
+
+  await wiring.dispose();
 });

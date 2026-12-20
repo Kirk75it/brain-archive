@@ -3,10 +3,12 @@
  *
  * Quattro superfici, tutte sottili sopra il core:
  *
- * 1. **Iniezione** (hook `context`): al primo turno il messaggio utente diventa
- *    query di retrieval e il sottografo associativo viene pushato nei system
- *    part. Il testo è calcolato una volta per sessione e cacheato: il prefisso
- *    del prompt resta stabile tra le chiamate (prompt-cache del provider).
+ * 1. **Iniezione** (hook `context`): il topic della sessione (primo messaggio
+ *    utente + i due più recenti) diventa query di retrieval e il sottografo
+ *    associativo viene pushato nei system part. Un miss non blocca le ricerche
+ *    successive (retry con bound); al cambio di topic il testo si aggiorna
+ *    escludendo le memorie già iniettate. Il testo cacheato tiene il prefisso
+ *    del prompt stabile tra le chiamate (prompt-cache del provider).
  * 2. **Riflessione automatica** (hook `experimental.idle`): a sessione idle,
  *    con throttle e delta messaggi persistito (`reflect_checkpoints`), il
  *    transcript nuovo + retrieval associativo + estratti acquisiti diventano
@@ -34,11 +36,17 @@ import { Plugin } from "@opencode/plugin";
 import { loadConfig, openBrain, resolveProvider, type BrainConfig } from "../core/index.ts";
 import { createCaptureHook } from "./capture.ts";
 import { captureModelRef, createHostProvider, type HostModelRef } from "./host.ts";
-import { buildInjectionText } from "./inject.ts";
+import { buildInjectionText, buildTopicQuery } from "./inject.ts";
+import {
+  commitSearch,
+  freshInjectionState,
+  planInjection,
+  type InjectionLimits,
+  type InjectionSessionState,
+} from "./inject-state.ts";
 import { createReflectTrigger } from "./reflect-trigger.ts";
 import { resolveOptions, type BrainPluginOptions } from "./options.ts";
 import { createBrainTools } from "./tools.ts";
-import { extractFirstUserText } from "./transcript.ts";
 
 /** Quante sessioni tracciare per l'iniezione prima di scartare le più vecchie. */
 const MAX_INJECTION_STATES = 500;
@@ -100,31 +108,45 @@ export async function wireBrain(
     registrations.push(capReg);
   }
 
-  // Iniezione del sottografo: una volta per sessione, testo cacheato.
-  const injectionStates = new Map<string, string | null>();
+  // Iniezione del sottografo: macchina a stati per sessione (inject-state.ts).
+  // Un miss NON è un esito finale: la ricerca si riprova (con bound) finché il
+  // topic della sessione produce hit; al cambio di topic il testo si aggiorna
+  // escludendo le memorie già iniettate (nessuna duplicazione nel contesto).
+  const injectionStates = new Map<string, InjectionSessionState>();
   if (options.autoInject) {
+    const limits: InjectionLimits = {
+      maxSearches: options.injectionMaxSearches,
+      maxUpdates: options.injectionMaxUpdates,
+    };
     const reg = await ctx.session.hook("context", async (input) => {
       const ref = captureModelRef(input.model);
       if (ref) currentModel.ref = ref;
-      const cached = injectionStates.get(input.sessionID);
-      if (cached !== undefined) {
-        if (cached) input.system.push({ type: "text", text: cached });
+      let state = injectionStates.get(input.sessionID);
+      if (!state) {
+        if (injectionStates.size >= MAX_INJECTION_STATES) {
+          const oldest = injectionStates.keys().next();
+          if (!oldest.done) injectionStates.delete(oldest.value);
+        }
+        state = freshInjectionState();
+        injectionStates.set(input.sessionID, state);
+      }
+      const query = buildTopicQuery(input.messages);
+      if (!query) return; // Nessun messaggio utente: la chiamata non consuma tentativi.
+      const action = planInjection(state, query, limits);
+      if (action.kind === "skip") return;
+      if (action.kind === "push-cached") {
+        input.system.push({ type: "text", text: state.text! });
         return;
       }
-      const query = extractFirstUserText(input.messages);
-      if (!query) return; // Nessun messaggio utente (chiamata iniziale): riprova alla prossima, senza cacheare.
-      const text = buildInjectionText({
+      const result = buildInjectionText({
         db,
         query,
         project,
         budgetTokens: options.budgetTokens,
+        excludeIds: action.excludeIds,
       });
-      if (injectionStates.size >= MAX_INJECTION_STATES) {
-        const oldest = injectionStates.keys().next();
-        if (!oldest.done) injectionStates.delete(oldest.value);
-      }
-      injectionStates.set(input.sessionID, text);
-      if (text) input.system.push({ type: "text", text });
+      commitSearch(state, query, result?.text ?? null, result?.ids ?? []);
+      if (result) input.system.push({ type: "text", text: result.text });
     });
     registrations.push(reg);
   }

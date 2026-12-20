@@ -12,6 +12,7 @@ import {
   type CaptureCategory,
   type CategoryConfig,
 } from "./capture.ts";
+import { DEFAULT_INJECTION_LIMITS } from "./inject-state.ts";
 
 /** Chiavi che il plugin legge da `ctx.options` (PluginOptions è un record libero). */
 export interface BrainPluginOptions {
@@ -46,6 +47,10 @@ export interface BrainPluginOptions {
   reflectMaxHops?: number;
   /** Retrieval associativo: budget token del sottografo (default 2000). */
   reflectBudgetTokens?: number;
+  /** Iniezione: ricerche massime per sessione, miss inclusi (default 8). */
+  injectionMaxSearches?: number;
+  /** Iniezione: aggiornamenti massimi da cambio topic dopo la prima iniezione (default 2). */
+  injectionMaxUpdates?: number;
 }
 
 export interface ResolvedOptions {
@@ -65,6 +70,8 @@ export interface ResolvedOptions {
   reflectMaxSeeds: number;
   reflectMaxHops: number;
   reflectBudgetTokens: number;
+  injectionMaxSearches: number;
+  injectionMaxUpdates: number;
 }
 
 export const DEFAULT_BUDGET_TOKENS = 2000;
@@ -231,5 +238,11 @@ export function resolveOptions(
     reflectBudgetTokens:
       requirePositiveInteger(raw.reflectBudgetTokens, "options.reflectBudgetTokens") ??
       DEFAULT_BUDGET_TOKENS,
+    injectionMaxSearches:
+      requirePositiveInteger(raw.injectionMaxSearches, "options.injectionMaxSearches") ??
+      DEFAULT_INJECTION_LIMITS.maxSearches,
+    injectionMaxUpdates:
+      requirePositiveInteger(raw.injectionMaxUpdates, "options.injectionMaxUpdates") ??
+      DEFAULT_INJECTION_LIMITS.maxUpdates,
   };
 }

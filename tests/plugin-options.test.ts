@@ -215,3 +215,21 @@ test("resolveOptions: errori espliciti, mai default silenziosi", () => {
     /config\.dbPath deve essere una stringa non vuota/,
   );
 });
+
+test("resolveOptions: limiti dell'iniezione (default 8 ricerche / 2 aggiornamenti)", () => {
+  const bad = (value: unknown) => value as unknown as BrainPluginOptions;
+  const opts = resolveOptions({}, {});
+  assert.equal(opts.injectionMaxSearches, 8);
+  assert.equal(opts.injectionMaxUpdates, 2);
+  const custom = resolveOptions({ injectionMaxSearches: 3, injectionMaxUpdates: 1 }, {});
+  assert.equal(custom.injectionMaxSearches, 3);
+  assert.equal(custom.injectionMaxUpdates, 1);
+  assert.throws(
+    () => resolveOptions(bad({ injectionMaxSearches: 0 }), {}),
+    /options\.injectionMaxSearches deve essere un intero > 0/,
+  );
+  assert.throws(
+    () => resolveOptions(bad({ injectionMaxUpdates: 1.5 }), {}),
+    /options\.injectionMaxUpdates deve essere un intero > 0/,
+  );
+});

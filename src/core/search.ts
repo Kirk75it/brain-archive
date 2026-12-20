@@ -31,6 +31,8 @@ export interface SearchOptions {
   kinds?: MemoryKind[];
   /** Default false: superseded/merged esclusi da seed ed espansione. */
   includeInactive?: boolean;
+  /** Id da NON restituire (né seed né espansione): es. memorie già iniettate. */
+  excludeIds?: readonly string[];
 }
 
 export type SeedSource = "content" | "alias" | "both";
@@ -84,6 +86,8 @@ export function searchSubgraph(db: BrainDb, opts: SearchOptions): Subgraph {
   const maxHops = opts.maxHops ?? 2;
   const budgetTokens = opts.budgetTokens ?? 2000;
   const includeInactive = opts.includeInactive ?? false;
+  const exclude =
+    opts.excludeIds && opts.excludeIds.length > 0 ? new Set(opts.excludeIds) : null;
 
   // 1. Seed FTS: contenuto + alias (bm25: più basso/più negativo = migliore).
   interface Agg {
@@ -126,6 +130,7 @@ export function searchSubgraph(db: BrainDb, opts: SearchOptions): Subgraph {
     if (!m) continue;
     if (!includeInactive && m.lifecycle !== "active") continue;
     if (opts.kinds && opts.kinds.length > 0 && !opts.kinds.includes(m.kind)) continue;
+    if (exclude && exclude.has(id)) continue;
     const via: SeedSource =
       a.via.has("content") && a.via.has("alias")
         ? "both"
@@ -149,7 +154,7 @@ export function searchSubgraph(db: BrainDb, opts: SearchOptions): Subgraph {
   // 3. Espansione BFS sugli archi di associazione (lineage saltato).
   const seedIds = new Set(seeds.map((s) => s.memory.id));
   const tr = traverse(db, [...seedIds], { maxHops, includeInactive, skipLineage: true });
-  const expanded = tr.memories.filter((m) => !seedIds.has(m.id));
+  const expanded = tr.memories.filter((m) => !seedIds.has(m.id) && !(exclude && exclude.has(m.id)));
 
   // 4. Budget: drop di item interi dalla coda (prima gli hop più lontani,
   //    poi i seed meno ben classificati). Il contenuto non viene mai sliceato.

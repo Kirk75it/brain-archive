@@ -21,11 +21,13 @@ import { defaultDbPath, expandHome, loadConfig } from "./core/config.ts";
 import type { MemoryKind } from "./core/types.ts";
 import {
   archiveStats,
+  captureContent,
   createEdge,
   getMemory,
   listAliases,
   listEdges,
   listVerifications,
+  recordVerification,
   searchSubgraph,
   renderSubgraph,
   reflect,
@@ -118,6 +120,8 @@ Comandi:
   search <query...>               retrieval: seed FTS5 + espansione BFS
   get <id>                        memoria, alias, archi, verifiche
   link <daId> <aId> <relation...> crea un arco proposed
+  verify <id> <verdict> <refs...> registra una verifica (confirm|refute|update)
+  capture                         acquisisce un contenuto documentale per la riflessione
   reflect                         pass di riflessione su un transcript
   consolidate                     pass di consolidamento su una fonte
   help                            questo testo
@@ -128,6 +132,9 @@ Opzioni globali:
 
 search:   --project <p> --seeds <n> --hops <n> --budget <n>
           --kinds <a,b> --include-inactive
+verify:   --run <id>
+capture:  --session <s> --tool <t> --kind <file|skill|url|text> --ref <r>
+          [--location <l>] [--message <id>] [--tool-call <id>] --content <testo|->
 reflect:  --session <s> --transcript <file|-> [--project <p>] [--repo <r>]
           [--domain <d>] [--mode auto|manual] [--context <n>]
 consolidate: --session <s> --episodes <file> [--project <p>] [--repo <r>]
@@ -343,6 +350,62 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           },
         });
         io.out(`${edge.id}: ${edge.fromId} -${edge.relation}-> ${edge.toId} [${edge.status}]`);
+        return 0;
+      }
+      case "verify": {
+        const [id, verdict, ...sourceRefs] = args.positional;
+        if (!id || !verdict) {
+          throw new UsageError("uso: verify <id> <confirm|refute|update> <sourceRef...>");
+        }
+        if (verdict !== "confirm" && verdict !== "refute" && verdict !== "update") {
+          throw new UsageError(`verify: verdict deve essere confirm|refute|update, ricevuto "${verdict}"`);
+        }
+        if (sourceRefs.length === 0) {
+          throw new UsageError("verify: almeno una sourceRef è obbligatoria (prova del verdetto)");
+        }
+        const result = recordVerification(db, {
+          memoryId: id,
+          verdict,
+          sourceRefs,
+          ...(flag(args, "run") ? { runId: flag(args, "run")! } : {}),
+        });
+        if (asJson) {
+          io.out(JSON.stringify(result, null, 2));
+          return 0;
+        }
+        io.out(`${result.verification.id}: ${id} ${verdict} → epistemic ${result.memory.epistemic}`);
+        return 0;
+      }
+      case "capture": {
+        const session = flag(args, "session");
+        if (!session) throw new UsageError("capture: --session obbligatorio");
+        const tool = flag(args, "tool");
+        if (!tool) throw new UsageError("capture: --tool obbligatorio");
+        const kind = flag(args, "kind");
+        if (kind !== "file" && kind !== "skill" && kind !== "url" && kind !== "text") {
+          throw new UsageError("capture: --kind deve essere file|skill|url|text");
+        }
+        const ref = flag(args, "ref");
+        if (!ref) throw new UsageError("capture: --ref obbligatorio (path, id skill o URL della fonte)");
+        const contentSpec = flag(args, "content");
+        if (contentSpec === undefined) throw new UsageError("capture: --content <testo|-> obbligatorio");
+        const content = contentSpec === "-" ? await readTranscript("-", deps) : contentSpec;
+        if (!content.trim()) throw new UsageError("capture: --content vuoto");
+        const result = captureContent(db, {
+          sessionId: session,
+          toolName: tool,
+          sourceKind: kind,
+          sourceRef: ref,
+          ...(flag(args, "location") ? { location: flag(args, "location")! } : {}),
+          ...(flag(args, "message") ? { messageId: flag(args, "message")! } : {}),
+          ...(flag(args, "tool-call") ? { toolCallId: flag(args, "tool-call")! } : {}),
+          content,
+        });
+        if (asJson) {
+          io.out(JSON.stringify(result, null, 2));
+          return 0;
+        }
+        io.out(`${result.id}${result.duplicate ? " (duplicate: contenuto già acquisito)" : ""}`);
         return 0;
       }
       case "reflect": {
