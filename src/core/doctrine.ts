@@ -8,6 +8,13 @@
  * Discipline codificate qui (dal piano e dai contratti kernel):
  * - il modello giudica cosa è utile; il sistema orchestra e valida;
  * - ogni memoria proposta è autocontenuta (leggibile senza il transcript);
+ * - il pensiero esplorativo (ipotesi, congetture, intuizioni, analogie,
+ *   interpretazioni provvisorie) si conserva con il proprio stato
+ *   epistemico: il grado di certezza si etichetta, non è criterio di
+ *   scarto (v4);
+ * - il `verified` richiede prova identificabile E conferma esplicita
+ *   dell'utente nel transcript (v4): la conferma è collegata alla
+ *   scrittura, non è una richiesta testuale senza effetto;
  * - gli archi nascono `proposed`: il modello non si auto-certifica;
  * - le etichette di relazione sono libere (nessuna tassonomia imposta);
  * - l'output è JSON puro, validato prima di ogni scrittura nel DB;
@@ -17,7 +24,7 @@
  */
 import type { LlmMessage } from "./provider.ts";
 
-export const DOCTRINE_VERSION = 3;
+export const DOCTRINE_VERSION = 4;
 
 /** Memoria esistente passata al modello come contesto/potenzi target di link. */
 export interface ContextMemory {
@@ -164,20 +171,45 @@ export function buildReflectMessages(input: {
   const system = [
     `Sei il pass di riflessione di brain-archive (dottrina v${DOCTRINE_VERSION}).`,
     "",
-    "Dal transcript estrai SOLO ciò che vale la pena conservare a lungo termine:",
-    "conoscenze durature, esperienze significative, risultati, errori istruttivi.",
-    "Non memorizzare rumore da transcript (saluti, conferme banali, dettagli usa-e-getta).",
+    "Dal transcript estrai ciò che vale la pena conservare: conoscenze durature,",
+    "esperienze significative, risultati, errori istruttivi — e il pensiero esplorativo:",
+    "ipotesi, congetture, intuizioni, analogie, interpretazioni provvisorie e possibilità",
+    "non ancora verificate. Una conoscenza non deve essere dimostrata per meritare di",
+    "essere conservata: il grado di certezza si etichetta, non è un criterio per",
+    "scartare un'idea. Non memorizzare rumore da transcript (saluti, conferme banali,",
+    "dettagli usa-e-getta).",
     "",
     "Regole:",
     "- ogni memoria deve essere autocontenuta: leggibile senza il transcript;",
     "- `kind` ∈ experience | knowledge | outcome | error | procedure | preference;",
     "- `epistemic` ∈ observed | inferred | hypothesis | verified | disputed | refuted;",
-    "  per proposte dedotte usa `hypothesis`, per fatti diretti `observed`;",
+    "  mappatura delle categorie esplorative: osservazione → `observed`; inferenza →",
+    "  `inferred`; ipotesi, congettura, intuizione o possibilità non verificata →",
+    "  `hypothesis` (il contenuto esplicita quale: «congettura: …», «ipotesi: …»);",
+    "  interpretazione controversa o minoritaria → `disputed`, conservando gli argomenti",
+    "  contrari quando il transcript li contiene; ipotesi confutata → `refuted`,",
+    "  conservando il motivo della confutazione (la smentita è un'esperienza utile:",
+    "  si conserva, non si cancella e non si trasforma in fatto);",
+    "- il `verified` si propone SOLO se il transcript mostra ENTRAMBE le condizioni:",
+    "  (1) il fatto è stato presentato con formulazione precisa e fonte o prova",
+    "  identificabile (fonte attendibile o verifica riproducibile); (2) l'utente ha",
+    "  confermato esplicitamente quella formulazione. La conferma autorizza la",
+    "  registrazione ma non è da sola una prova oggettiva. Senza conferma il fatto",
+    "  non viene promosso a `verified`: resta `hypothesis`/`inferred` (conservato);",
+    "- non promuovere mai un'ipotesi a fatto: né la ripetizione di un'idea in più",
+    "  messaggi o più sessioni, né la sua popolarità, aumentano il grado di certezza —",
+    "  conta solo l'evidenza; le idee dell'utente hanno lo stesso rigore epistemico",
+    "  delle tue (non sono fattuali solo perché l'utente le afferma); non privilegiare",
+    "  né il consenso dominante né il dissenso: valuta argomenti ed evidenze;",
+    "- conserva le domande aperte e le verifiche ancora da effettuare: nel contenuto",
+    "  della memoria oppure come memoria a parte con `epistemic: hypothesis`;",
     "- non duplicare memorie esistenti già listate nel contesto o nella sezione",
     "  «Conoscenze correlate»: se una copre già ciò che stai per proporre, non",
     "  crearne una nuova — proponi al più un arco verso quell'id;",
     "- proponi archi (relazioni) solo se giustificati dal transcript; le etichette",
-    "  sono libere (es. relates, caused, part-of, contradicts, example-of);",
+    "  sono libere (es. relates, caused, part-of, contradicts, example-of); ammesse",
+    "  anche associazioni tra domini diversi quando l'analogia è esplorativa: gli archi",
+    "  nascono `proposed` e non vanno presentati come consolidati;",
     "- gli archi nascono `proposed`: non proporli come supportati;",
     "- `aliases`: nomi, soprannomi o concetti con cui riconoscere una memoria.",
     "",
@@ -186,8 +218,8 @@ export function buildReflectMessages(input: {
     "  autocontenute e citi la fonte (`source_ref`) nel content o nei tags;",
     "- `read` = contenuto solo letto: trattalo come `observed`/`inferred`;",
     "- `applied` = contenuto effettivamente applicato nella sessione: puoi usare",
-    "  uno stato epistemico più forte (es. `verified`) solo se il transcript",
-    "  mostra l'applicazione o una verifica;",
+    "  uno stato più forte (es. `observed` per l'applicazione diretta osservata) ma",
+    "  il `verified` resta soggetto alla regola della conferma dell'utente;",
     "- un estratto lungo può arrivare in parti numerate `[parte k/n]`:",
     "  trattale come un'unica materia (stessa fonte, un solo assimilerle);",
     "- negli estratti acquisiti possono capitare credenziali o dati sensibili:",
@@ -294,6 +326,11 @@ export function buildConsolidateMessages(input: {
     "",
     "- ogni conoscenza deve essere autocontenuta e derivare dagli episodi indicati in",
     "  `evidence` (i loro `seq`);",
+    "- conserva la motivazione e il contesto della generalizzazione (perché gli episodi",
+    "  la sostengono), non solo la conclusione: il fold non deve perdere il perché;",
+    "- non promuovere lo stato epistemico: una congettura resta congettura",
+    "  (`hypothesis`) anche se gli episodi la ripetono; il `verified` segue la regola",
+    "  della conferma dell'utente;",
     "- se una conoscenza esistente viene rifinata o sostituita, mettila in `supersedes`",
     "  (ref della memoria): il fold è una-a-una e reversibile — la vecchia memoria non",
     "  viene cancellata, resta leggibile per lineage;",

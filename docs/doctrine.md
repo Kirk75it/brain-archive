@@ -1,11 +1,14 @@
 # Dottrina di riflessione e consolidamento
 
-Versione: **3** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
-parte del contratto con il modello ed è testata). La v3 aggiunge la
-classificazione dell'uso dei contenuti acquisiti (consultata/usata/applicata/
-verificata) con riferimenti alle prove (D22); la v2 aveva introdotto
-l'assimilazione dei contenuti acquisiti e il retrieval associativo
-pre-riflessione (D16/D17).
+Versione: **4** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
+parte del contratto con il modello ed è testata). La v4 aggiunge la disciplina
+del pensiero esplorativo (congetture e interpretazioni provvisorie si
+conservano con il proprio stato epistemico, mai promosse a fatto per ripetizione
+o popolarità) e la conferma esplicita dell'utente come unico ponte verso
+`verified` dalla riflessione; la v3 aveva introdotto la classificazione dell'uso
+dei contenuti acquisiti (consultata/usata/applicata/verificata) con riferimenti
+alle prove (D22); la v2 aveva introdotto l'assimilazione dei contenuti acquisiti
+e il retrieval associativo pre-riflessione (D16/D17).
 
 Questo documento è la dottrina *umana*: cosa crede il sistema di stare facendo e
 perché. I prompt effettivi sono costruiti in `src/core/doctrine.ts`
@@ -27,7 +30,12 @@ lo valida, lo scrive atomicamente e lo traccia (run log, provenienza).
 - **esperienze significative** (`experience`): ciò che è successo e ha insegnato
   qualcosa — inclusi i tentativi falliti;
 - **risultati** (`outcome`), **errori istruttivi** (`error`), **procedure**
-  (`procedure`), **preferenze dell'operatore** (`preference`).
+  (`procedure`), **preferenze dell'operatore** (`preference`);
+- **pensiero esplorativo** (v4): ipotesi, congetture, intuizioni, analogie,
+  interpretazioni provvisorie e possibilità non ancora verificate. Una conoscenza
+  non deve essere dimostrata per meritare di essere conservata: il grado di
+  certezza si etichetta, non è un criterio per scartare un'idea. Vedi la
+  sezione dedicata sotto.
 
 ## Cosa scartare
 
@@ -64,7 +72,8 @@ Regole di assimilazione degli estratti:
   che citano la fonte (`source_ref`) nel content o nei tags;
 - `read` = contenuto solo letto → `observed`/`inferred`;
 - `applied` = contenuto effettivamente applicato → stato epistemico più forte
-  (es. `verified`) solo se il transcript mostra l'applicazione o una verifica;
+  (es. `observed` per l'applicazione diretta) ma il `verified` segue sempre la
+  regola della conferma dell'utente (sotto);
 - negli estratti possono capitare credenziali o dati sensibili: ignorare quei
   frammenti e non proporli come memorie.
 
@@ -107,6 +116,58 @@ Regole:
   ogni classificazione è validata (id presentato nel batch, vocabolario, prove
   obbligatorie) e registrata dentro la transazione di scrittura, tracciata al
   run di riflessione che l'ha prodotta.
+
+## Pensiero esplorativo e conferma dei fatti (v4)
+
+Il pass di riflessione conserva anche il **pensiero esplorativo**: congetture,
+ipotesi, intuizioni, analogie e interpretazioni provvisorie non vanno scartate
+solo perché non dimostrate. Lo stato epistemico si etichetta, non si usa come
+criterio di eliminazione.
+
+Mapping delle categorie esplorative sugli stati esistenti (nessuno stato nuovo):
+
+| categoria conversazionale | stato epistemico |
+| --- | --- |
+| osservazione | `observed` |
+| inferenza | `inferred` |
+| ipotesi / congettura / intuizione / possibilità non verificata | `hypothesis` (il contenuto esplicita quale: «congettura: …») |
+| interpretazione controversa o minoritaria | `disputed` (conservando gli argomenti contrari) |
+| ipotesi confutata | `refuted` (conservando il motivo della confutazione; resta `active`) |
+
+Regole:
+
+- **congettura senza prove** → si conserva comunque come `hypothesis`;
+- **ipotesi controversa** → `disputed`, mai promossa a fatto; argomenti favorevoli
+  e contrari restano nel contenuto;
+- **confutazione** → `refuted` con il motivo: la smentita è esperienza utile, si
+  conserva la storia (transizioni via `record_verification`, reversibili);
+- **ripetizione non promuove**: un'idea ripetuta in più messaggi o più sessioni
+  non aumenta il grado di certezza — conta solo l'evidenza;
+- **parità epistemica**: le idee dell'utente hanno lo stesso rigore delle idee del
+  modello; non si privilegia né il consenso dominante né il dissenso — si valutano
+  argomenti ed evidenze;
+- **domande aperte e verifiche future** si conservano (nel contenuto o come
+  memoria `hypothesis` a parte).
+
+### Il `verified` e la conferma dell'utente
+
+Un fatto entra con stato `verified` **solo** se il transcript mostra entrambe le
+condizioni:
+
+1. il fatto è stato presentato con formulazione precisa e **fonte o prova
+   identificabile** (fonte attendibile o verifica riproducibile);
+2. l'utente ha **confermato esplicitamente** quella formulazione.
+
+La conferma autorizza la registrazione ma **non è da sola una prova oggettiva**:
+senza fonte o prova il contenuto resta `hypothesis`/`inferred` (conservato, non
+scartato). La conferma non è una richiesta testuale vuota: è la condizione che
+permette alla scrittura di riflessione (transazione con run log e provenienza) di
+registrare lo stato `verified`. Senza conferma, il fatto non viene promosso.
+
+Nella reflection non si chiede conferma: le congetture, le associazioni
+esplorative e le interpretazioni si conservano automaticamente con il corretto
+stato. La conferma si richiede solo per un fatto che merita davvero di essere
+consolidato come verificato.
 
 ## I due assi del modello dati
 
