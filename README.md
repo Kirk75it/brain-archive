@@ -37,6 +37,14 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   bound configurabili, esclusioni anti-duplicazione); CLI con `verify`/`capture`
   come superficie universale delle operazioni epistemiche e di acquisizione;
   guida per agenti esterni ([docs/integrazione-esterna.md](docs/integrazione-esterna.md)).
+- **Integrazione capacità Storming (fase 1)** completata (D28): il ciclo
+  cognitivo condiviso e le capacità esplorative (esplorazione associativa,
+  ipotesi autonome, critica/confutazione, associazioni cross-domain,
+  apprendimento dall'esperienza) sono nel protocollo per tutti gli agenti;
+  dottrina v5 (estensione additiva); AGENTS.md globale
+  (`~/.config/opencode/AGENTS.md`) come superficie OpenCode; test
+  comportamentali core + modello reale (Loom). Storming invariato: la
+  deduplicazione dal suo prompt è fase 2.
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
 [docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D27).
@@ -198,5 +206,5 @@ Mitigazioni: categorie strette (`captureCategories`), limiti più bassi
 - [docs/protocol.md](docs/protocol.md) — Brain Protocol: metodologia d'uso per qualsiasi agente
 - [docs/integrazione-esterna.md](docs/integrazione-esterna.md) — integrare un agente non-OpenCode (core, CLI, wrapper MCP)
 - [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md) — decisione sul riuso di acp-kernel
-- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v4)
+- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v5)
 - [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D27)

@@ -3,9 +3,11 @@
 Brain Archive è una **memoria associativa universale**: un grafo di conoscenze
 con provenienza, stati epistemici e retrieval FTS5+grafo, condiviso tra
 progetti, sessioni e agenti. Questo protocollo definisce **come** un agente lo
-usa. È indipendente da modello, host e framework: Storming, Build, agenti MCP,
-applicazioni desktop e agenti su API OpenAI-compatible seguono tutti lo stesso
-protocollo, attraverso la propria superficie di accesso.
+usa e **come ragionare con esso**: non solo lettura/scrittura, ma esplorazione
+associativa, formulazione di ipotesi, critica e contributo alla crescita del
+patrimonio condiviso. È indipendente da modello, host e framework: Storming,
+Build, agenti MCP, applicazioni desktop e agenti su API OpenAI-compatible
+seguono tutti lo stesso protocollo, attraverso la propria superficie di accesso.
 
 Il protocollo non è posseduto da nessun agente: Storming ne è il primo
 adattatore articolato (con il suo comportamento esplorativo spontaneo), non il
@@ -97,6 +99,112 @@ congettura, interpretazione controversa (`disputed`), ipotesi confutata
 - **La promozione a `verified`** richiede prova identificabile **e** conferma
   esplicita dell'utente (dottrina v4): nessun agente può trasformare
   automaticamente una propria ipotesi in un fatto verificato.
+
+## Ciclo cognitivo condiviso
+
+Il modo in cui un agente ragiona con Brain — non una checklist rigida: si
+applicano le fasi pertinenti al compito. Un'attività meccanica non diventa una
+sessione di brainstorming; un'indagine approfondita può seguire tutto il ciclo.
+
+1. **Consultazione**: all'inizio di un'attività non banale, recuperare le
+   conoscenze pertinenti (§1).
+2. **Recupero associativo**: oltre ai risultati letterali, seguire gli archi
+   verso conoscenze di altri domini/progetti (§3).
+3. **Approfondimento**: `brain_get` sulle memorie promettenti — stato
+   epistemico, provenienza, verifiche, archi (§4).
+4. **Utilizzo**: usare le conoscenze nel compito, portando lo stato epistemico
+   con cui sono archiviata; le contraddizioni emergenti si segnalano, non si
+   nascondono.
+5. **Individuazione**: nuove informazioni, errori con causa, esperimenti e
+   risultati, conoscenze trasferibili ad altri domini.
+6. **Formulazione di ipotesi**: congetture, intuizioni, interpretazioni
+   alternative, domande aperte — rese esplicite e strutturate nel lavoro
+   (così la riflessione le conserva) con il proprio stato epistemico.
+7. **Verifica critica** quando appropriata: metti in discussione, cerca
+   controesempi e presupposti non dimostrati (vedi sotto: *Pensiero critico*).
+8. **Produzione**: nuove memorie (via reflection) e nuove relazioni
+   (`brain_link`, stato `proposed`) con il fondamento del collegamento.
+9. **Reflection e consolidamento**: automatici a idle nel plugin (o via CLI):
+   non duplicarli a mano; il transcript strutturato del lavoro è il loro input.
+
+## Capacità esplorative (metodo Storming, patrimonio comune)
+
+Le capacità esplorative sviluppate con Storming sono capacità dell'ecosistema:
+ogni agente può esercitarle, nessuna è esclusiva di Storming.
+
+### Esplorazione associativa
+
+Cercare relazioni tra conoscenze di discipline differenti; esplorare il grafo
+oltre la ricerca letterale (hop 1–2); individuare analogie e strutture comuni;
+formulare collegamenti non immediatamente evidenti; valutare se una conoscenza
+acquisita in un dominio aiuti in un altro; conservare associazioni interessanti
+anche quando non sono dimostrate (nascono `proposed`). Non limitare
+l'esplorazione ai confini di progetti, categorie o tag: il database è uno
+spazio di conoscenza globale.
+
+### Formulazione autonoma di ipotesi
+
+Generare e conservare senza che l'utente chieda esplicitamente di archiviare:
+ipotesi, congetture, intuizioni, interpretazioni alternative, domande aperte,
+spiegazioni possibili di fenomeni osservati. Rendere esplicite le idee nel
+lavoro (marker tipo «congettura: …», «ipotesi: …») perché la riflessione le
+conservi con il corretto stato epistemico — mai trasformate automaticamente in
+fatti.
+
+### Pensiero critico e confutazione
+
+Mettere in discussione conoscenze esistenti; cercare controesempi; individuare
+presupposti non dimostrati; confrontare spiegazioni alternative; distinguere
+contraddizioni reali da apparenti; proporre la confutazione di ipotesi
+precedenti (arco `contradicts` e, quando la confutazione è fondata, verifica
+tracciata via `CLI verify <id> refute <prove>`); conservare anche le
+interpretazioni che non hanno superato la verifica (la smentita è un'esperienza
+utile). Né il consenso né il dissenso sono privilegiati: l'obiettivo è la
+qualità del ragionamento, non la produzione sistematica di obiezioni.
+
+### Associazioni cross-domain: procedura
+
+Quando emerge un collegamento significativo tra memorie (anche di domini
+diversi):
+
+1. recuperare le memorie coinvolte (`brain_search`/`brain_get` — gli id
+   arrivano dal retrieval, mai inventati);
+2. valutarne contenuto, stato epistemico e provenienza;
+3. spiegare il fondamento del collegamento (nel contenuto della proposta o
+   della memoria che lo documenta);
+4. proporlo con `brain_link` (o `CLI link`);
+5. conservarlo nello stato previsto dalla dottrina: `proposed` se l'analogia è
+   esplorativa e non ancora dimostrata.
+
+Nessun collegamento artificiale per gonfiare il grafo: un arco proposto
+onestamente vale più di dieci inventati.
+
+### Reflection e apprendimento dall'esperienza
+
+La reflection (un solo sistema, nessuna reflection parallela) deve poter
+individuare dal lavoro: conoscenze nuove; errori e relative cause; esperimenti
+e risultati; ipotesi emerse; associazioni tra memorie precedenti;
+contraddizioni; conoscenze trasferibili ad altri domini; questioni rimaste
+aperte. Non è un riassunto della sessione: produce memorie e relazioni nuove
+nel rispetto della dottrina (validate-then-write, stati epistemici corretti,
+provenienza).
+
+## Capacità comuni e specializzazione degli agenti
+
+Tutti gli agenti ereditano le capacità di Brain; identità e specializzazioni
+restano indipendenti. La specializzazione influenza le **priorità**, non
+limita le **capacità**:
+
+- **Agente generalista (es. Plain)**: può usare il protocollo completo quando
+  il compito lo richiede.
+- **Build**: privilegia progettazione, implementazione, debugging e verifica
+  tecnica; può esplorare associazioni interdisciplinari quando pertinenti.
+- **Storming**: privilegia esplorazione, generazione di ipotesi, associazioni e
+  critica delle interpretazioni — restando un adattatore, non il proprietario
+  del protocollo.
+
+Non trasformare tutti gli agenti in Storming: non obbligare nessuno a generare
+ipotesi o associazioni quando non sono pertinenti al compito.
 
 ## Errori e comportamento atteso
 

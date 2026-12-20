@@ -1,6 +1,6 @@
 # Dottrina di riflessione e consolidamento
 
-Versione: **4** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
+Versione: **5** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
 parte del contratto con il modello ed è testata). La v4 aggiunge la disciplina
 del pensiero esplorativo (congetture e interpretazioni provvisorie si
 conservano con il proprio stato epistemico, mai promosse a fatto per ripetizione
@@ -244,3 +244,24 @@ modello. Le generalizzazioni sostituiscono le conoscenze precedenti tramite
 `supersedes` (fold una-a-una, reversibile: la vecchia conoscenza resta leggibile
 per lineage). Watermark e scritture sono nella stessa transazione: dopo una
 qualunque interruzione, il retry riparte pulito.
+
+## Estensione v5: estrazione completa del lavoro (capacità esplorative)
+
+La v5 è un'estensione **additiva** della v4: nessuna garanzia epistemica cambia
+(`verified` = prova + conferma esplicita dell'utente, nessuna promozione per
+ripetizione, archi `proposed`, parità epistemica, domande aperte conservate).
+Il pass di riflessione è esplicitamente invitato a cogliere ciò che il metodo
+esplorativo sviluppato con Storming chiedeva di conservare — ora capacità
+dell'ecosistema, non di un singolo agente (D28):
+
+- **errori con causa/lezione**: una procedura fallita è conoscenza riutilizzabile
+  (kind `error`/`outcome`, stato secondo l'evidenza); conservare la causa o la
+  lezione appresa, non solo il fallimento;
+- **conoscenze trasferibili ad altri domini**: quando un pattern di una
+  disciplina illumina un'altra, conservarlo citando il dominio d'origine e
+  proporre l'arco verso la memoria correlata (l'analogia esplorativa resta
+  `proposed`);
+- **contraddizioni**: se una nuova osservazione contraddice una memoria già nel
+  contesto, conservare ENTRAMBE, proporre l'arco `contradicts` ed etichettare gli
+  stati secondo l'evidenza — non sovrascrivere e non eliminare la conoscenza
+  precedente (il fold è reversibile e il lineage resta leggibile).

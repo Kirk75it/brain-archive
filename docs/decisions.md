@@ -754,3 +754,39 @@ acquisire contenuti documentali. La CLI li espone sopra le API core esistenti
 Così un wrapper MCP o uno script di terze parti usa lo stesso core dei tool
 `brain_*` del plugin, senza dipendere da OpenCode (guida:
 `docs/integrazione-esterna.md`).
+
+## D28 — Protocollo cognitivo condiviso: le capacità esplorative sono dell'ecosistema (fase 1 della fusione Storming)
+
+Le capacità cognitive ed esplorative sviluppate con Storming (esplorazione
+associativa, formulazione autonoma di ipotesi, pensiero critico/confutazione,
+associazioni cross-domain, apprendimento dall'esperienza) diventano capacità
+comuni dell'ecosistema Brain, non esclusive di un agente. Dove vive ogni regola:
+
+- **core** — invariato: nessuna modifica a schema, tool o reflection. Le
+  capacità si esercitano sulle superfici esistenti (un solo sistema di
+  reflection, nessun secondo database, nessun secondo server di inferenza);
+- **protocollo** (`docs/protocol.md`) — il ciclo cognitivo condiviso in 9 fasi
+  (non rigido: si applicano le fasi pertinenti al compito; non ogni attività
+  diventa brainstorming), le capacità esplorative A–E del metodo Storming, la
+  regola «specializzazione = priorità, non limiti»;
+- **adattatore OpenCode** — invariato nel codice; la superficie globale è il
+  nuovo `~/.config/opencode/AGENTS.md` (posizione documentata: caricato prima
+  di ogni workspace) che rende le capacità disponibili a tutti gli agenti;
+- **dottrina v5** — estensione ADDITIVA del prompt di riflessione: errori con
+  causa/lezione appresa, conoscenze trasferibili ad altri domini, contraddizioni
+  da conservare entrambe (arco `contradicts`, nessuna cancellazione della
+  conoscenza precedente). Nessuna garanzia v4 modificata: `verified` = prova +
+  conferma esplicita dell'utente; nessuna promozione per ripetizione; archi
+  `proposed`; parità epistemica;
+- **identità degli agenti** — Storming invariato in questa fase (nessuna
+  rimozione: la deduplicazione dal suo prompt è fase 2, dopo verifica).
+
+Verifica: test comportamentali a livello core (`tests/cognitive-capabilities.
+test.ts`,Plain/Build/Storming senza dipendenze host) + test con il modello
+REALE configurato (`tests/real-model-reflect.test.ts`, Loom via openai-compat;
+skip esplicito se non raggiungibile — mai simulazione) sulle invarianti
+epistemiche (nessun `verified` senza conferma nel transcript, archi `proposed`,
+provenienza registrata). Limite dichiarato: il comportamento completo di un
+agente in sessione reale (caso 12 della spec) è verificato a livello di
+meccanismo (AGENTS.md globale caricato per ogni workspace, iniezione per
+sessione, reflection idle), non con una sessione live automatizzata.

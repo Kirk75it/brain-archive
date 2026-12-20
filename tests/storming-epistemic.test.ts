@@ -1,5 +1,6 @@
 /**
- * brain-archive — test della disciplina epistemica esplorativa (dottrina v4).
+ * brain-archive — test della disciplina epistemica esplorativa (dottrina v4;
+ * le garanzie verificate qui sono invariate anche in v5, estensione additiva).
  *
  * Coprono i casi di test richiesti dal progetto Storming 1 (§6):
  *  1. congettura senza prove viene conservata;

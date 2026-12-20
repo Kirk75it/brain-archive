@@ -15,6 +15,9 @@
  * - il `verified` richiede prova identificabile E conferma esplicita
  *   dell'utente nel transcript (v4): la conferma è collegata alla
  *   scrittura, non è una richiesta testuale senza effetto;
+ * - l'estrazione copre anche errori con causa/lezione, conoscenze
+ *   trasferibili ad altri domini e contraddizioni da conservare entrambe
+ *   (v5: estensione additiva della v4, nessuna garanzia modificata);
  * - gli archi nascono `proposed`: il modello non si auto-certifica;
  * - le etichette di relazione sono libere (nessuna tassonomia imposta);
  * - l'output è JSON puro, validato prima di ogni scrittura nel DB;
@@ -24,7 +27,7 @@
  */
 import type { LlmMessage } from "./provider.ts";
 
-export const DOCTRINE_VERSION = 4;
+export const DOCTRINE_VERSION = 5;
 
 /** Memoria esistente passata al modello come contesto/potenzi target di link. */
 export interface ContextMemory {
@@ -203,6 +206,14 @@ export function buildReflectMessages(input: {
     "  né il consenso dominante né il dissenso: valuta argomenti ed evidenze;",
     "- conserva le domande aperte e le verifiche ancora da effettuare: nel contenuto",
     "  della memoria oppure come memoria a parte con `epistemic: hypothesis`;",
+    "- conserva gli errori con la causa o la lezione appresa: una procedura fallita",
+    "  è conoscenza riutilizzabile (kind `error`/`outcome`, stato secondo l'evidenza);",
+    "- segnala le conoscenze trasferibili ad altri domini: quando un pattern di una",
+    "  disciplina illumina un'altra, conservalo citando il dominio d'origine e proponi",
+    "  l'arco verso la memoria correlata (l'analogia esplorativa resta `proposed`);",
+    "- se una nuova osservazione contraddice una memoria già nel contesto, conserva",
+    "  ENTRAMBE: proponi l'arco `contradicts` ed etichetta gli stati secondo",
+    "  l'evidenza — non sovrascrivere e non eliminare la conoscenza precedente;",
     "- non duplicare memorie esistenti già listate nel contesto o nella sezione",
     "  «Conoscenze correlate»: se una copre già ciò che stai per proporre, non",
     "  crearne una nuova — proponi al più un arco verso quell'id;",
