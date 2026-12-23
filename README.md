@@ -53,7 +53,7 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   si mescolano mai.
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
-[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D27).
+[docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D29).
 
 ## CLI
 
