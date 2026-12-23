@@ -157,6 +157,11 @@ export function createBrainTools(deps: BrainToolDeps): BrainTool[] {
         "",
         `provenance: session ${p.sessionId} | ${p.provider} | mode ${p.mode} | ${new Date(p.capturedAt).toISOString()}`,
       );
+      if (p.acquiredRefs && p.acquiredRefs.length > 0) {
+        lines.push(
+          `acquiredRefs: ${p.acquiredRefs.join(", ")} (artefatti acquisiti dai quali la memoria deriva — provenienza dichiarata, non verifica)`,
+        );
+      }
       const edges = listEdges(deps.db, id);
       if (edges.length > 0) {
         lines.push("", `archi (${edges.length}):`);

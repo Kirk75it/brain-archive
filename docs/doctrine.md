@@ -1,14 +1,18 @@
 # Dottrina di riflessione e consolidamento
 
-Versione: **5** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
-parte del contratto con il modello ed è testata). La v4 aggiunge la disciplina
-del pensiero esplorativo (congetture e interpretazioni provvisorie si
-conservano con il proprio stato epistemico, mai promosse a fatto per ripetizione
-o popolarità) e la conferma esplicita dell'utente come unico ponte verso
-`verified` dalla riflessione; la v3 aveva introdotto la classificazione dell'uso
-dei contenuti acquisiti (consultata/usata/applicata/verificata) con riferimenti
-alle prove (D22); la v2 aveva introdotto l'assimilazione dei contenuti acquisiti
-e il retrieval associativo pre-riflessione (D16/D17).
+Versione: **6** (`DOCTRINE_VERSION` in `src/core/doctrine.ts` — la versione è
+parte del contratto con il modello ed è testata). La v6 aggiunge la derivazione
+dichiarata delle memorie dagli estratti acquisiti (`sources` →
+`provenance.acquiredRefs`: provenienza dichiarata dal modello, mai una
+verifica); la v5 aveva aggiunto l'estrazione completa del lavoro (capacità
+esplorative) e la v4 la disciplina del pensiero esplorativo (congetture e
+interpretazioni provvisorie si conservano con il proprio stato epistemico, mai
+promosse a fatto per ripetizione o popolarità) e la conferma esplicita
+dell'utente come unico ponte verso `verified` dalla riflessione; la v3 aveva
+introdotto la classificazione dell'uso dei contenuti acquisiti
+(consultata/usata/applicata/verificata) con riferimenti alle prove (D22); la v2
+aveva introdotto l'assimilazione dei contenuti acquisiti e il retrieval
+associativo pre-riflessione (D16/D17).
 
 Questo documento è la dottrina *umana*: cosa crede il sistema di stare facendo e
 perché. I prompt effettivi sono costruiti in `src/core/doctrine.ts`
@@ -202,7 +206,7 @@ Riflessione — oggetto JSON puro:
 ```json
 {
   "memories": [
-    { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "..." }
+    { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "...", "sources": ["ac3"] }
   ],
   "edges": [ { "from": "new:0", "to": "m12", "relation": "..." } ],
   "aliases": [ { "text": "...", "memory": "new:0" } ],
@@ -232,7 +236,11 @@ L'output è validato **prima** di ogni scrittura: vocabolari per `kind` e
 `epistemic`, content non vuoto, ref risolvibili, relation non vuota, no
 self-edge, `evidence` nei seq del batch, classificazioni d'uso con id
 estratto presentato nel batch e prove obbligatorie per
-`used`/`applied`/`verified`. Gli errori sono aggregati. Le scritture
+`used`/`applied`/`verified`. Gli id in `sources` sono validati contro gli
+estratti presentati nel batch, ma con una disciplina diversa: le associazioni
+non valide vengono **scartate singolarmente con un warning** (statistiche del
+run) e non invalidano la reflection — la derivazione è una dichiarazione, non
+una verifica. Gli errori sono aggregati. Le scritture
 sono atomiche (una transazione per batch): output non validato o scrittura
 fallita a metà → ROLLBACK, run `error`, DB intatto.
 
@@ -265,3 +273,37 @@ dell'ecosistema, non di un singolo agente (D28):
   contesto, conservare ENTRAMBE, proporre l'arco `contradicts` ed etichettare gli
   stati secondo l'evidenza — non sovrascrivere e non eliminare la conoscenza
   precedente (il fold è reversibile e il lineage resta leggibile).
+
+## Estensione v6: derivazione dichiarata dalle acquisizioni
+
+La v6 è un'estensione **additiva** della v5: nessuna garanzia epistemica cambia.
+Ogni memoria proposta dal pass di riflessione può dichiarare gli **ID base**
+degli estratti acquisiti dai quali deriva il contenuto (campo `sources`
+dell'output). Il sistema valida gli ID contro gli estratti presentati nel batch
+(le parti `acN.pK` si mappano sulla base `acN`); gli id non presentati non
+invalidano la reflection — la singola associazione viene scartata con un
+warning nelle statistiche del run. I riferimenti validi sono persistiti in
+`provenance.acquiredRefs` e recuperabili con `brain_get`.
+
+Regole:
+
+- gli ID identificano gli **artefatti acquisiti** (`acquired_content`), non
+  necessariamente le fonti originali dei documenti;
+- la derivazione è **dichiarata dal modello**, non verificata dal sistema: non
+  cambia lo stato epistemico della memoria e non è una prova;
+- una memoria può derivare da più estratti; se la derivazione non è
+  ricostruibile il campo è assente — l'assenza è preferibile a un'attribuzione
+  inventata;
+- `consolidate()` non dichiara derivazioni dagli estratti: conserva la
+  genealogia degli episodi di conversazione (`evidence` → `sourceRefs`), che è
+  un'altra natura di provenienza.
+
+Quattro piani distinti, mai fusi — nessuno promuove da solo lo stato
+epistemico di una memoria:
+
+| piano | dove vive | cosa risponde |
+| --- | --- | --- |
+| provenienza del workflow | `provenance.sourceRefs` | da quale sessione/episodio nasce la memoria |
+| derivazione dichiarata | `provenance.acquiredRefs` | da quali estratti acquisiti il contenuto deriva (dichiarazione) |
+| classificazione d'uso | `acquired_usage` (D22) | come gli estratti sono stati usati nella sessione, con prove |
+| verifiche effettive | `verifications` | conferme/smentite con verdict e fonti |

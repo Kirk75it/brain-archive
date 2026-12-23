@@ -6,8 +6,10 @@ import { join } from "node:path";
 import {
   createOpenAiCompatProvider,
   hostProvider,
+  rawOutputOf,
   resolveProvider,
 } from "../src/core/provider.ts";
+import { JSON_OUTPUT_MAX_TOKENS } from "../src/core/doctrine.ts";
 import { loadConfig } from "../src/core/config.ts";
 
 interface FakeFetchCall {
@@ -123,6 +125,55 @@ test("createOpenAiCompatProvider: formato inatteso (choices mancanti) → throw"
     provider.complete([{ role: "user", content: "u" }]),
     /formato risposta inatteso/,
   );
+});
+
+test("createOpenAiCompatProvider: finish_reason=length → errore esplicito con output grezzo (riproduce r148)", async () => {
+  const truncated = '{"memories": [{"kind": "knowledge", "content": "frase troncata a metà della parol';
+  const { fetchImpl } = fakeFetch(() =>
+    okResponse({ choices: [{ finish_reason: "length", message: { content: truncated } }] }),
+  );
+  const provider = createOpenAiCompatProvider({
+    baseUrl: "http://h/v1",
+    model: "m",
+    fetchImpl,
+  });
+  await assert.rejects(
+    () => provider.complete([{ role: "user", content: "u" }]),
+    (err: unknown) => {
+      assert.match(String(err), /output troncato dal server/);
+      // La diagnostica (reflect/consolidate) recupera il grezzo dall'errore:
+      // senza questo il percorso provider perderebbe il testo prima che
+      // reflect.ts possa salvarlo.
+      assert.equal(rawOutputOf(err), truncated);
+      return true;
+    },
+  );
+});
+
+test("createOpenAiCompatProvider: max_tokens trasmesso quando maxTokens è impostato", async () => {
+  const { fetchImpl, calls } = fakeFetch(() =>
+    okResponse({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] }),
+  );
+  const provider = createOpenAiCompatProvider({
+    baseUrl: "http://h/v1",
+    model: "m",
+    fetchImpl,
+  });
+  await provider.complete([{ role: "user", content: "u" }], { maxTokens: JSON_OUTPUT_MAX_TOKENS });
+  const body = JSON.parse(String(calls[0]!.init.body));
+  assert.equal(body.max_tokens, JSON_OUTPUT_MAX_TOKENS);
+});
+
+test("createOpenAiCompatProvider: finish_reason=stop → output restituito senza errori", async () => {
+  const { fetchImpl } = fakeFetch(() =>
+    okResponse({ choices: [{ finish_reason: "stop", message: { content: '{"memories": []}' } }] }),
+  );
+  const provider = createOpenAiCompatProvider({
+    baseUrl: "http://h/v1",
+    model: "m",
+    fetchImpl,
+  });
+  assert.equal(await provider.complete([{ role: "user", content: "u" }]), '{"memories": []}');
 });
 
 test("createOpenAiCompatProvider: baseUrl/model obbligatori", () => {

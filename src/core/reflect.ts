@@ -30,16 +30,27 @@
  * applicato/verificato, con prove dal transcript; le classificazioni sono
  * validate come il resto dell'output e registrate dentro la transazione del
  * batch (`acquired_usage`) — evidenza grezza, non stato epistemico.
+ *
+ * Derivazione dichiarata dagli estratti acquisiti (v6): ogni memoria può
+ * dichiarare negli `sources` gli ID base degli estratti dai quali deriva. Gli
+ * ID sono validati contro quanto presentato nel batch: le associazioni non
+ * valide vengono scartate singolarmente con un warning nelle statistiche del
+ * run (la provenienza dichiarata non è una verifica: un'id sbagliato non
+ * invalida la reflection). I riferimenti validi sono persistiti in
+ * `provenance.acquiredRefs`, separati dalla provenienza del workflow
+ * (`sourceRefs`) e dalla classificazione d'uso.
  */
 import type { BrainDb } from "./schema.ts";
-import type { LlmProvider } from "./provider.ts";
+import { rawOutputOf, type LlmProvider } from "./provider.ts";
 import {
   buildReflectMessages,
   extractJsonObject,
+  JSON_OUTPUT_MAX_TOKENS,
   planBatches,
   splitAcquisitions,
   type PresentedAcquisition,
 } from "./doctrine.ts";
+import { captureRawDiagnostic } from "./diagnostics.ts";
 import { endRun, startRun } from "./runs.ts";
 import { createMemory } from "./memories.ts";
 import { createEdge } from "./edges.ts";
@@ -166,6 +177,8 @@ interface RawMemory {
   epistemic?: unknown;
   tags?: unknown;
   project?: unknown;
+  /** ID base degli estratti acquisiti dai quali la memoria deriva (v6). */
+  sources?: unknown;
 }
 
 interface RawEdge {
@@ -241,6 +254,11 @@ function validateReflectOutput(
     }
     if (m.tags !== undefined && !(Array.isArray(m.tags) && m.tags.every((t) => typeof t === "string"))) {
       errors.push(`memorie[${i}].tags: atteso string[]`);
+    }
+    // Gli id in sé sono validati contro il batch in reflect() (le associazioni
+    // non valide si scartano con warning); qui si verifica solo la forma.
+    if (m.sources !== undefined && !(Array.isArray(m.sources) && m.sources.every((s) => typeof s === "string"))) {
+      errors.push(`memorie[${i}].sources: atteso string[]`);
     }
   });
 
@@ -470,9 +488,14 @@ export async function reflect(
         project: input.project ?? undefined,
         ...(associative != null ? { associative } : {}),
         ...(batch.length > 0 ? { acquisitions: batch } : {}),
-      }));
+      }), { maxTokens: JSON_OUTPUT_MAX_TOKENS });
     } catch (err) {
-      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length } });
+      // Diagnostica: output grezzo su file temporaneo locale (negli stats solo
+      // il path, mai il contenuto); il troncamento rilevato dal provider arriva
+      // qui tramite rawOutputOf(err), perché il testo non viene restituito.
+      const raw = rawOutputOf(err);
+      const rawPath = raw != null ? captureRawDiagnostic(run.id, raw) : undefined;
+      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length, ...(rawPath != null ? { rawOutput: rawPath } : {}) } });
       throw err;
     }
 
@@ -480,7 +503,10 @@ export async function reflect(
     try {
       parsed = extractJsonObject(text);
     } catch (err) {
-      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length } });
+      // Output malformato restituito normalmente (finish_reason=stop): il
+      // grezzo è in scope, va su file temporaneo locale per la diagnostica.
+      const rawPath = captureRawDiagnostic(run.id, text);
+      endRun(db, run.id, { outcome: "error", stats: { error: String(err), batch: bi + 1, batches: batches.length, ...(rawPath != null ? { rawOutput: rawPath } : {}) } });
       throw err;
     }
 
@@ -497,6 +523,27 @@ export async function reflect(
       throw new Error(`reflect: output del modello non valido (batch ${bi + 1}/${batches.length}):\n- ${errors.join("\n- ")}`);
     }
 
+    // `sources` → `acquiredRefs`: id base degli estratti presentati in questo
+    // batch. Gli id non presentati si scartano singolarmente con un warning
+    // (la derivazione è dichiarata dal modello, non verificata: un'id
+    // sbagliato non invalida la reflection); gli id di parte (acN.pK) si
+    // mappano sulla base, come per le classificazioni d'uso.
+    const sourceWarnings: string[] = [];
+    const acquiredRefsByIndex = new Map<number, string[]>();
+    memories.forEach((m, i) => {
+      if (!Array.isArray(m.sources)) return;
+      const refs: string[] = [];
+      for (const s of m.sources as string[]) {
+        const baseId = s.trim().replace(/\.p\d+$/, "");
+        if (!/^ac\d+$/.test(baseId) || !presentedIds.has(baseId)) {
+          sourceWarnings.push(`memorie[${i}].sources: estratto non presentato nel batch, associazione scartata: ${s}`);
+          continue;
+        }
+        if (!refs.includes(baseId)) refs.push(baseId);
+      }
+      if (refs.length > 0) acquiredRefsByIndex.set(i, refs);
+    });
+
     const sourceRefs = input.sourceRefs ?? [`session:${sessionId}`];
     const refMap = new Map<string, string>(); // "new:N" → id memoria creata (scope: batch)
     const batchSeq = batch.length > 0 ? Math.max(...batch.map((b) => b.seq)) : acquisitionSeq;
@@ -506,6 +553,7 @@ export async function reflect(
     try {
       for (let i = 0; i < memories.length; i += 1) {
         const m = memories[i]!;
+        const acquiredRefs = acquiredRefsByIndex.get(i);
         const memory = createMemory(db, {
           kind: m.kind as MemoryKind,
           content: (m.content as string).trim(),
@@ -517,6 +565,7 @@ export async function reflect(
           provenance: {
             sessionId,
             sourceRefs,
+            ...(acquiredRefs ? { acquiredRefs } : {}),
             mode,
             provider: provider.name,
             runId: run.id,
@@ -627,6 +676,7 @@ export async function reflect(
         batch: bi + 1,
         batches: batches.length,
         acquisitions: batch.length,
+        ...(sourceWarnings.length > 0 ? { sourcesDiscarded: sourceWarnings } : {}),
       },
     });
   }

@@ -45,6 +45,12 @@ documentata in [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md).
   (`~/.config/opencode/AGENTS.md`) come superficie OpenCode; test
   comportamentali core + modello reale (Loom). Storming invariato: la
   deduplicazione dal suo prompt è fase 2.
+- **Dottrina v6** completata: derivazione dichiarata dai contenuti acquisiti —
+  ogni memoria può dichiarare gli ID base degli estratti dai quali deriva
+  (`sources` → `provenance.acquiredRefs`, D29): provenienza dichiarata dal
+  modello, validata contro il batch (associazioni non valide scartate con
+  warning), recuperabile con `brain_get`; i quattro piani di provenienza non
+  si mescolano mai.
 
 Vedi [docs/plan.md](docs/plan.md) per gli obiettivi e
 [docs/decisions.md](docs/decisions.md) per le decisioni architetturali (D1–D27).
@@ -206,5 +212,5 @@ Mitigazioni: categorie strette (`captureCategories`), limiti più bassi
 - [docs/protocol.md](docs/protocol.md) — Brain Protocol: metodologia d'uso per qualsiasi agente
 - [docs/integrazione-esterna.md](docs/integrazione-esterna.md) — integrare un agente non-OpenCode (core, CLI, wrapper MCP)
 - [docs/spike-kernel-reuse.md](docs/spike-kernel-reuse.md) — decisione sul riuso di acp-kernel
-- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v5)
-- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D27)
+- [docs/doctrine.md](docs/doctrine.md) — dottrina di riflessione/consolidamento (v6)
+- [docs/decisions.md](docs/decisions.md) — registro delle decisioni (D1–D29)

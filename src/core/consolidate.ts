@@ -18,8 +18,9 @@
  */
 import type { BrainDb } from "./schema.ts";
 import { allocateId } from "./schema.ts";
-import type { LlmProvider } from "./provider.ts";
-import { buildConsolidateMessages, extractJsonObject } from "./doctrine.ts";
+import { rawOutputOf, type LlmProvider } from "./provider.ts";
+import { buildConsolidateMessages, extractJsonObject, JSON_OUTPUT_MAX_TOKENS } from "./doctrine.ts";
+import { captureRawDiagnostic } from "./diagnostics.ts";
 import { endRun, startRun } from "./runs.ts";
 import { createMemory, getMemory, listMemories, supersede } from "./memories.ts";
 import type { SupersedeResult } from "./memories.ts";
@@ -253,9 +254,14 @@ export async function consolidate(
       episodes: increment.map((e) => ({ seq: e.seq, content: e.content })),
       existingKnowledge,
       project: input.project ?? undefined,
-    }));
+    }), { maxTokens: JSON_OUTPUT_MAX_TOKENS });
   } catch (err) {
-    endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
+    // Diagnostica: output grezzo su file temporaneo locale (negli stats solo
+    // il path, mai il contenuto); il troncamento rilevato dal provider arriva
+    // qui tramite rawOutputOf(err), perché il testo non viene restituito.
+    const raw = rawOutputOf(err);
+    const rawPath = raw != null ? captureRawDiagnostic(run.id, raw) : undefined;
+    endRun(db, run.id, { outcome: "error", stats: { error: String(err), ...(rawPath != null ? { rawOutput: rawPath } : {}) } });
     throw err;
   }
 
@@ -263,7 +269,10 @@ export async function consolidate(
   try {
     parsed = extractJsonObject(text);
   } catch (err) {
-    endRun(db, run.id, { outcome: "error", stats: { error: String(err) } });
+    // Output malformato restituito normalmente (finish_reason=stop): il
+    // grezzo è in scope, va su file temporaneo locale per la diagnostica.
+    const rawPath = captureRawDiagnostic(run.id, text);
+    endRun(db, run.id, { outcome: "error", stats: { error: String(err), ...(rawPath != null ? { rawOutput: rawPath } : {}) } });
     throw err;
   }
 

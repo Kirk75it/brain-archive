@@ -23,11 +23,21 @@
  * - l'output è JSON puro, validato prima di ogni scrittura nel DB;
  * - la classificazione d'uso dei contenuti acquisiti (consultata/usata/
  *   applicata/verificata) è evidenza tracciata con prove dal transcript,
- *   mai uno stato epistemico (D22).
+ *   mai uno stato epistemico (D22);
+ * - la derivazione dichiarata di una memoria dagli estratti acquisiti
+ *   (`sources` → `provenance.acquiredRefs`): ID base degli estratti dai quali
+ *   il contenuto deriva — provenienza dichiarata dal modello, distinta da
+ *   provenienza del workflow (`sourceRefs`), classificazione d'uso (D22) e
+ *   verifiche (v6).
  */
 import type { LlmMessage } from "./provider.ts";
 
-export const DOCTRINE_VERSION = 5;
+export const DOCTRINE_VERSION = 6;
+
+/** max_tokens per l'output JSON di reflect/consolidate: alcuni server
+ *  openai-compat hanno default bassi (FastFlowLM: 4096) e tagliano il JSON a
+ *  metà (r148). */
+export const JSON_OUTPUT_MAX_TOKENS = 16_384;
 
 /** Memoria esistente passata al modello come contesto/potenzi target di link. */
 export interface ContextMemory {
@@ -257,15 +267,27 @@ export function buildReflectMessages(input: {
     "- nessun uso concreto oltre la lettura → nessuna voce: `acquisition_usage`",
     "  assente o vuoto è la risposta normale.",
     "",
+    "Derivazione dichiarata dagli estratti acquisiti (campo `sources` delle memorie):",
+    "- per ogni memoria, puoi dichiarare negli `sources` gli ID BASE degli estratti",
+    "  acquisiti dai quali il contenuto deriva (es. `ac3`): gli ID identificano gli",
+    "  artefatti presentati in «Contenuti acquisiti», non necessariamente le fonti",
+    "  originali dei documenti;",
+    "- ammesse più fonti per memoria; se la derivazione non è ricostruibile, ometti",
+    "  `sources` o usa un array vuoto — l'assenza è preferibile a un'attribuzione",
+    "  inventata;",
+    "- `sources` è una dichiarazione di derivazione, non una verifica: non cambia lo",
+    "  stato epistemico della memoria e non va confuso con `acquisition_usage`",
+    "  (che registra l'uso concreto degli estratti, con prove dal transcript);",
+    "",
     "Output: SOLO un oggetto JSON valido, nessun altro testo:",
     `{
-  "memories": [ { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "..." } ],
+  "memories": [ { "kind": "...", "content": "...", "epistemic": "...", "tags": ["..."], "project": "...", "sources": ["ac3"] } ],
   "edges": [ { "from": "new:0", "to": "m12", "relation": "..." } ],
   "aliases": [ { "text": "...", "memory": "new:0" } ],
   "acquisition_usage": [ { "acquisition": "ac3", "classification": "consulted|used|applied|verified", "evidence": ["..."] } ]
 }`,
     OUTPUT_SCHEMA_REF.trimStart(),
-    "- `tags` e `project` sono opzionali; `epistemic` opzionale (default `hypothesis`).",
+    "- `tags`, `project` e `sources` sono opzionali; `epistemic` opzionale (default `hypothesis`).",
     '- Se non c\'è nulla di utile: { "memories": [], "edges": [], "aliases": [] }',
   ].join("\n");
 

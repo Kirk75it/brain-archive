@@ -790,3 +790,38 @@ provenienza registrata). Limite dichiarato: il comportamento completo di un
 agente in sessione reale (caso 12 della spec) è verificato a livello di
 meccanismo (AGENTS.md globale caricato per ogni workspace, iniezione per
 sessione, reflection idle), non con una sessione live automatizzata.
+
+## D29 — Derivazione dichiarata dalle acquisizioni: `sources` → `provenance.acquiredRefs` (dottrina v6)
+
+Ogni memoria proposta dal pass di riflessione può dichiarare gli ID base degli
+estratti acquisiti dai quali il contenuto deriva (campo `sources` dell'output).
+La derivazione dichiarata è una dichiarazione del modello, non una verifica del
+sistema: non cambia lo stato epistemico della memoria.
+
+- **Campo separato**: i riferimenti validi sono persistiti in
+  `provenance.acquiredRefs`, distinto da `provenance.sourceRefs`
+  (provenienza del workflow: sessione/episodio) — le due nature sono diverse e
+  non si mescolano (decisione del committente);
+- **Quattro piani, mai fusi**: provenienza del workflow (`sourceRefs`),
+  derivazione dichiarata (`acquiredRefs`), classificazione d'uso
+  (`acquired_usage`, D22), verifiche effettive (`verifications`). Nessuno
+  promuove da solo lo stato epistemico di una memoria;
+- **Validazione**: gli ID sono validati contro gli estratti presentati nel
+  batch (le parti `acN.pK` si mappano sulla base `acN`). Le associazioni non
+  valide vengono scartate singolarmente con un warning nelle statistiche del
+  run e non invalidano la reflection — a differenza delle classificazioni
+  d'uso (D22), dove un id non presentato è errore hard: la derivazione è una
+  dichiarazione, la classificazione è evidenza;
+- **L'assenza è preferibile a un'attribuzione inventata**: se la derivazione
+  non è ricostruibile il campo è omesso;
+- **Recuperabilità**: `acquiredRefs` sono renderizzati da `brain_get` — la sola
+  persistenza nel database non significa disponibilità al modello durante un
+  ragionamento successivo;
+- **`consolidate()` invariato**: conserva la provenienza degli episodi di
+  conversazione (la sua `evidence` → `sourceRefs`), natura diversa dalla
+  derivazione documentale.
+
+Estensione additiva della v5: nessuna garanzia epistemica cambia. Verifica:
+`tests/reflect-sources.test.ts` (fonti multiple, fonti assenti, id non validi,
+acquisiti multi-parte, recuperabilità via `brain_get`, forma non valida,
+contratto del prompt).

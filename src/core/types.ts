@@ -38,6 +38,16 @@ export type EdgeDirection = "out" | "in" | "both";
 export interface Provenance {
   sessionId: string;
   sourceRefs: string[];
+  /**
+   * ID base degli artefatti acquisiti (`acquired_content`) dai quali il modello
+   * dichiara che la memoria deriva (campo `sources` della riflessione). È una
+   * derivazione **dichiarata**, non verificata: non cambia lo stato epistemico.
+   * Distinta da `sourceRefs` (provenienza del workflow: sessione/episodio) e
+   * dalla classificazione d'uso (`acquired_usage`). Assente quando la
+   * derivazione non è ricostruibile — l'assenza è preferibile a un'attribuzione
+   * inventata.
+   */
+  acquiredRefs?: string[];
   mode: "auto" | "manual";
   provider: string;
   runId?: string;

@@ -43,6 +43,20 @@ export interface OpenAiCompatConfig {
   fetchImpl?: typeof fetch;
 }
 
+/** Errore di provider che trasporta l'output grezzo: la diagnostica
+ *  (reflect/consolidate) può salvarlo su file temporaneo locale — mai su DB
+ *  o log. */
+export interface RawOutputError extends Error {
+  rawOutput?: string;
+}
+
+/** Estrae l'output grezzo da un errore, se presente (vedi RawOutputError). */
+export function rawOutputOf(err: unknown): string | undefined {
+  return err instanceof Error && typeof (err as RawOutputError).rawOutput === "string"
+    ? (err as RawOutputError).rawOutput
+    : undefined;
+}
+
 /**
  * Provider OpenAI-compatible (Chat Completions). Nessuna dipendenza: usa
  * `fetch` (iniettabile per i test deterministici). Errori espliciti con
@@ -85,10 +99,21 @@ export function createOpenAiCompatProvider(cfg: OpenAiCompatConfig): LlmProvider
       } catch {
         throw new Error(`openai-compat: risposta non-JSON da ${url}: ${snippet(text)}`);
       }
-      const content = (parsed as { choices?: Array<{ message?: { content?: unknown } }> })
-        .choices?.[0]?.message?.content;
+      const choice = (parsed as { choices?: Array<{ message?: { content?: unknown }; finish_reason?: unknown }> })
+        .choices?.[0];
+      const content = choice?.message?.content;
       if (typeof content !== "string") {
         throw new Error(`openai-compat: formato risposta inatteso: ${snippet(text)}`);
+      }
+      if (choice?.finish_reason === "length") {
+        // Troncamento (es. default max_tokens=4096 di FastFlowLM, r148): il testo
+        // è un JSON incompleto che extractJsonObject rigetterebbe — fallire
+        // esplicitamente, portando il grezzo nell'errore per la diagnostica.
+        const err = new Error(
+          `openai-compat: output troncato dal server (finish_reason="length", max_tokens=${opts.maxTokens ?? "non richiesto"}): JSON incompleto, non parsabile`,
+        ) as RawOutputError;
+        err.rawOutput = content;
+        throw err;
       }
       return content;
     },
